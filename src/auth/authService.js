@@ -23,31 +23,6 @@ export async function getUserByPhone(phone) {
   return data;
 }
 
-export async function getUserByRollNo(rollNo) {
-  const q = query(collection(db, 'users'), where('rollNo', '==', Number(rollNo)));
-  const snap = await getDocs(q);
-  const active = snap.docs.map(d => d.data()).find(u => !u.mergedInto);
-  return active || null;
-}
-
-export async function adminSetUserEmail(phone, email) {
-  await updateDoc(userRef(phone), {
-    email: email.trim().toLowerCase(),
-    emailVerified: true,
-    emailAddedByAdminAt: Date.now(),
-  });
-}
-
-export async function adminSetTempPassword(phone, tempPassword, ttlMinutes = 15) {
-  const hash = await sha256(tempPassword);
-  const expiresAt = Date.now() + ttlMinutes * 60 * 1000;
-  await updateDoc(userRef(phone), {
-    tempPasswordHash: hash,
-    tempPasswordExpiresAt: expiresAt,
-  });
-  return expiresAt;
-}
-
 export async function registerUser({ name, phone, rollNo }) {
   const existing = await getUserByPhone(phone);
   if (existing) throw new Error('Phone already registered. Please login.');
