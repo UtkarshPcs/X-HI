@@ -23,6 +23,31 @@ export async function getUserByPhone(phone) {
   return data;
 }
 
+export async function getUserByRollNo(rollNo) {
+  const q = query(collection(db, 'users'), where('rollNo', '==', Number(rollNo)));
+  const snap = await getDocs(q);
+  const active = snap.docs.map(d => d.data()).find(u => !u.mergedInto);
+  return active || null;
+}
+
+export async function adminSetUserEmail(phone, email) {
+  await updateDoc(userRef(phone), {
+    email: email.trim().toLowerCase(),
+    emailVerified: true,
+    emailAddedByAdminAt: Date.now(),
+  });
+}
+
+export async function adminSetTempPassword(phone, tempPassword, ttlMinutes = 15) {
+  const hash = await sha256(tempPassword);
+  const expiresAt = Date.now() + ttlMinutes * 60 * 1000;
+  await updateDoc(userRef(phone), {
+    tempPasswordHash: hash,
+    tempPasswordExpiresAt: expiresAt,
+  });
+  return expiresAt;
+}
+
 export async function registerUser({ name, phone, rollNo }) {
   const existing = await getUserByPhone(phone);
   if (existing) throw new Error('Phone already registered. Please login.');
@@ -69,16 +94,29 @@ export async function setPassword(phone, password) {
 export async function loginUser(phone, password) {
   const user = await getUserByPhone(phone);
   if (!user) return null;
+  const hash = await sha256(password);
+
+  // Check 15-minute admin temporary password / recovery code first
+  if (user.tempPasswordHash && hash === user.tempPasswordHash) {
+    if (!user.tempPasswordExpiresAt || Date.now() > user.tempPasswordExpiresAt) {
+      throw new Error('This temporary password/code has expired (valid for 15 minutes). Request a new one.');
+    }
+    return { __needsPasswordReset: true, phone: user.phone };
+  }
+
   // Post-merge: passwordHash cleared, user must set a new one
   if (!user.passwordHash) return { __needsPasswordReset: true, phone: user.phone };
-  const hash = await sha256(password);
   if (hash !== user.passwordHash) return null;
   return user;
 }
 
 export async function updatePassword(phone, newPassword) {
   const hash = await sha256(newPassword);
-  await updateDoc(userRef(phone), { passwordHash: hash });
+  await updateDoc(userRef(phone), {
+    passwordHash: hash,
+    tempPasswordHash: null,
+    tempPasswordExpiresAt: null,
+  });
 }
 
 export async function updateHolidayHomework(phone, completedKeys) {
@@ -223,6 +261,31 @@ export async function getUserByEmail(email) {
     return primarySnap.exists() ? primarySnap.data() : null;
   }
   return data;
+}
+
+export async function getUserByRollNo(rollNo) {
+  const q = query(collection(db, 'users'), where('rollNo', '==', Number(rollNo)));
+  const snap = await getDocs(q);
+  const active = snap.docs.map(d => d.data()).find(u => !u.mergedInto);
+  return active || null;
+}
+
+export async function adminSetUserEmail(phone, email) {
+  await updateDoc(userRef(phone), {
+    email: email.trim().toLowerCase(),
+    emailVerified: true,
+    emailAddedByAdminAt: Date.now(),
+  });
+}
+
+export async function adminSetTempPassword(phone, tempPassword, ttlMinutes = 15) {
+  const hash = await sha256(tempPassword);
+  const expiresAt = Date.now() + ttlMinutes * 60 * 1000;
+  await updateDoc(userRef(phone), {
+    tempPasswordHash: hash,
+    tempPasswordExpiresAt: expiresAt,
+  });
+  return expiresAt;
 }
 
 export async function ensureBroadcastKey(phone) {

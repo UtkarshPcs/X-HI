@@ -3,12 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { ROLES, TEST_PHONE } from '../auth/roles';
 import { getUserRole } from '../auth/roles';
-import { resetWhatsNew, resetTestAccount, setTestAccountRole, getUserByPhone, createCustomAccount, listCustomAccounts, updateCustomAccountPassword, deleteCustomAccount, getAllAccessCodes, saveAccessCodes, resetAccessCodeVerificationForRoll, saveMonitorRolls } from '../auth/authService';
+import { resetWhatsNew, resetTestAccount, setTestAccountRole, getUserByPhone, getUserByRollNo, adminSetUserEmail, adminSetTempPassword, createCustomAccount, listCustomAccounts, updateCustomAccountPassword, deleteCustomAccount, getAllAccessCodes, saveAccessCodes, resetAccessCodeVerificationForRoll, saveMonitorRolls } from '../auth/authService';
 import { getAllUsers, getActivitySummary, purgeTestData, deleteUserDoc } from '../services/adminService';
 import { calcAttendance } from '../data/attendanceUtils';
 import { getClosedDays } from '../services/calendarOverrideService';
 import { doc, getDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, sendEmailLink } from '../firebase';
 import { Users, Activity, Settings, Search, ShieldAlert, ShieldCheck, User, Users as UsersIcon, Clock, BarChart2, GitMerge, AlertTriangle, Check, FileText, CheckCircle, XCircle, Trash2, GraduationCap, Plus, KeyRound, BookOpen, Mail, MailCheck, FlaskConical, Download, ClipboardList, Beaker, X, Save, ToggleLeft, ToggleRight, ChevronDown, ChevronUp, Megaphone, Send, Star, Sparkles, AlertCircle, Flag, Target, UserPlus, Copy, Eye, EyeOff, RefreshCw, FilePlus, UploadCloud, Bot, Globe } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -69,6 +69,7 @@ const TABS = [
   { id: 'pages',             label: 'Page Creation',      Icon: FilePlus },
   { id: 'customTests',       label: 'Custom Tests',       Icon: Target },
   { id: 'aichat',            label: 'AI Chat Config',     Icon: Bot },
+  { id: 'accountRecovery',   label: 'Account Recovery',   Icon: KeyRound, ownerPhoneOnly: '8102783645' },
 ];
 
 const ROLE_STYLE = {
@@ -1750,10 +1751,337 @@ function CustomAccountsTab() {
   );
 }
 
+// ── Account Recovery Tab (8102783645 only) ──────────────────────
+function generateRecoveryCode(length = 6) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+function AccountRecoveryTab() {
+  const [lookupMode, setLookupMode] = useState('roll'); // 'roll' | 'phone'
+  const [lookupValue, setLookupValue] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [lookupErr, setLookupErr] = useState('');
+  const [targetUser, setTargetUser] = useState(null);
+
+  // Add Email + Send 15-min Code / Reset Link
+  const [emailInput, setEmailInput] = useState('');
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [emailResult, setEmailResult] = useState(null);
+  const [emailErr, setEmailErr] = useState('');
+
+  // Temp Password / Code (15 mins)
+  const [tempPassInput, setTempPassInput] = useState(() => generateRecoveryCode(6));
+  const [tempBusy, setTempBusy] = useState(false);
+  const [tempResult, setTempResult] = useState(null);
+  const [tempErr, setTempErr] = useState('');
+  const [copiedKey, setCopiedKey] = useState('');
+
+  async function handleLookup(e) {
+    e.preventDefault();
+    setLookupErr('');
+    setEmailResult(null);
+    setTempResult(null);
+    setEmailErr('');
+    setTempErr('');
+
+    const raw = lookupValue.trim();
+    if (!raw) return;
+
+    setSearching(true);
+    try {
+      const user = lookupMode === 'roll'
+        ? await getUserByRollNo(raw)
+        : await getUserByPhone(raw.replace(/\D/g, '').slice(-10));
+      if (!user) {
+        setTargetUser(null);
+        setLookupErr(`No active user found for ${lookupMode === 'roll' ? 'Roll No' : 'Phone'} "${raw}".`);
+      } else {
+        setTargetUser(user);
+        setEmailInput(user.email || '');
+      }
+    } catch (err) {
+      setLookupErr(err?.message || 'Lookup failed.');
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function handleAssignEmailAndSend(e) {
+    e.preventDefault();
+    if (!targetUser) return;
+    setEmailErr('');
+    setEmailResult(null);
+
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setEmailErr('Please enter a valid email address.');
+      return;
+    }
+
+    setEmailBusy(true);
+    try {
+      await adminSetUserEmail(targetUser.phone, cleanEmail);
+      const code = generateRecoveryCode(6);
+      const expiresAt = await adminSetTempPassword(targetUser.phone, code, 15);
+
+      let emailLinkSent = false;
+      let linkWarning = '';
+      try {
+        await sendEmailLink(cleanEmail, 'reset', targetUser.phone);
+        emailLinkSent = true;
+      } catch (linkErr) {
+        linkWarning = linkErr?.message || 'Could not dispatch Firebase email link.';
+      }
+
+      setTargetUser(prev => prev ? { ...prev, email: cleanEmail, emailVerified: true } : prev);
+      setEmailResult({
+        email: cleanEmail,
+        code,
+        expiresAt,
+        emailLinkSent,
+        linkWarning,
+      });
+    } catch (err) {
+      setEmailErr(err?.message || 'Failed to save email or generate recovery code.');
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
+  async function handleCreateTempPassword(e) {
+    e.preventDefault();
+    if (!targetUser) return;
+    setTempErr('');
+    setTempResult(null);
+
+    const cleanTemp = tempPassInput.trim();
+    if (cleanTemp.length < 4) {
+      setTempErr('Temporary password / code must be at least 4 characters.');
+      return;
+    }
+
+    setTempBusy(true);
+    try {
+      const expiresAt = await adminSetTempPassword(targetUser.phone, cleanTemp, 15);
+      setTempResult({
+        phone: targetUser.phone,
+        rollNo: targetUser.rollNo,
+        code: cleanTemp,
+        expiresAt,
+      });
+    } catch (err) {
+      setTempErr(err?.message || 'Failed to set temporary password.');
+    } finally {
+      setTempBusy(false);
+    }
+  }
+
+  function copyText(text, key) {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 2000);
+    }).catch(() => {});
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', maxWidth: 720 }}>
+      <div className="as-card" style={{ padding: '1.25rem' }}>
+        <h3 style={{ margin: '0 0 0.35rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <KeyRound size={18} color="#f59e0b" />
+          Account Recovery &amp; 15-Min Temp Access
+        </h3>
+        <p className="as-muted" style={{ margin: '0 0 1rem', fontSize: '0.86rem' }}>
+          Exclusive to 8102783645. Look up any student by Roll No or Phone to attach a verified email + send a 15-min reset link/code, or issue a 15-min temporary password for immediate login.
+        </p>
+
+        <form onSubmit={handleLookup} style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <select
+            className="auth-input"
+            value={lookupMode}
+            onChange={e => { setLookupMode(e.target.value); setLookupValue(''); setLookupErr(''); }}
+            style={{ width: 140 }}
+          >
+            <option value="roll">By Roll No</option>
+            <option value="phone">By Phone</option>
+          </select>
+          <input
+            className="auth-input"
+            type={lookupMode === 'roll' ? 'number' : 'tel'}
+            placeholder={lookupMode === 'roll' ? 'Enter Roll No (e.g. 14)' : 'Enter 10-digit Phone'}
+            value={lookupValue}
+            onChange={e => setLookupValue(e.target.value)}
+            style={{ flex: 1, minWidth: 180 }}
+            required
+          />
+          <button type="submit" className="auth-btn primary" disabled={searching} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <Search size={15} /> {searching ? 'Finding…' : 'Find User'}
+          </button>
+        </form>
+
+        {lookupErr && (
+          <p style={{ color: '#ef4444', fontSize: '0.86rem', marginTop: '0.75rem', marginBottom: 0 }}>{lookupErr}</p>
+        )}
+
+        {targetUser && (
+          <div style={{
+            marginTop: '1rem', padding: '0.85rem 1rem', borderRadius: 10,
+            background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)',
+            display: 'flex', flexWrap: 'wrap', gap: '1rem', alignItems: 'center', justifyContent: 'space-between',
+          }}>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: '0.98rem' }}>{targetUser.name}</div>
+              <div className="as-muted" style={{ fontSize: '0.82rem' }}>
+                Roll #{targetUser.rollNo} · Phone: <strong>{targetUser.phone}</strong>
+              </div>
+              <div className="as-muted" style={{ fontSize: '0.82rem', marginTop: 2 }}>
+                Email: {targetUser.email ? (
+                  <span><strong>{targetUser.email}</strong> {targetUser.emailVerified ? '✓ Verified' : '(Unverified)'}</span>
+                ) : (
+                  <span style={{ color: '#f59e0b' }}>No email saved</span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {targetUser && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
+          {/* Card 1: Add Email + Send 15-min Reset Code & Link */}
+          <div className="as-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+            <h4 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <Mail size={16} color="#3b82f6" /> Add Email &amp; Send Code
+            </h4>
+            <p className="as-muted" style={{ margin: 0, fontSize: '0.8rem' }}>
+              Saves &amp; verifies the student&apos;s email, sends a password reset link to their email, and creates a 15-minute recovery code.
+            </p>
+            <form onSubmit={handleAssignEmailAndSend} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+              <input
+                className="auth-input"
+                type="email"
+                placeholder="student@example.com"
+                value={emailInput}
+                onChange={e => setEmailInput(e.target.value)}
+                required
+              />
+              {emailErr && <div style={{ color: '#ef4444', fontSize: '0.82rem' }}>{emailErr}</div>}
+              <button type="submit" className="auth-btn primary" disabled={emailBusy} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}>
+                <Send size={14} /> {emailBusy ? 'Sending…' : 'Save Email & Send Reset'}
+              </button>
+            </form>
+
+            {emailResult && (
+              <div style={{
+                padding: '0.75rem', borderRadius: 8,
+                background: 'rgba(59,130,246,0.1)', border: '1px solid rgba(59,130,246,0.3)',
+                fontSize: '0.82rem', display: 'flex', flexDirection: 'column', gap: '0.4rem',
+              }}>
+                <div>
+                  <strong>Email saved:</strong> {emailResult.email}
+                </div>
+                <div>
+                  {emailResult.emailLinkSent
+                    ? '✓ Reset link sent to their email inbox.'
+                    : `⚠ Email link not sent (${emailResult.linkWarning}), use the 15-min code below:`}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginTop: 2 }}>
+                  <span>15-Min Code: <strong style={{ fontSize: '0.95rem', letterSpacing: 1 }}>{emailResult.code}</strong></span>
+                  <button
+                    type="button"
+                    className="auth-btn secondary"
+                    style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
+                    onClick={() => copyText(`Phone: ${targetUser.phone}\n15-Min Recovery Code: ${emailResult.code}\nLog in with this code and set your new password (valid for 15 mins).`, 'emailCode')}
+                  >
+                    {copiedKey === 'emailCode' ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+                <div className="as-muted" style={{ fontSize: '0.74rem' }}>
+                  Valid until {new Date(emailResult.expiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} (15 mins)
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Card 2: Instant 15-Min Temp Password for Roll No */}
+          <div className="as-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+            <h4 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <Clock size={16} color="#f59e0b" /> 15-Min Temp Password (Roll #{targetUser.rollNo})
+            </h4>
+            <p className="as-muted" style={{ margin: 0, fontSize: '0.8rem' }}>
+              Create a temporary password/code valid for 15 minutes. When they log in with it, they are immediately asked to set a new password.
+            </p>
+            <form onSubmit={handleCreateTempPassword} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <input
+                  className="auth-input"
+                  type="text"
+                  placeholder="Temp password / code"
+                  value={tempPassInput}
+                  onChange={e => setTempPassInput(e.target.value)}
+                  style={{ flex: 1 }}
+                  required
+                />
+                <button
+                  type="button"
+                  className="auth-btn secondary"
+                  onClick={() => setTempPassInput(generateRecoveryCode(6))}
+                  title="Generate random 6-char code"
+                >
+                  <RefreshCw size={14} />
+                </button>
+              </div>
+              {tempErr && <div style={{ color: '#ef4444', fontSize: '0.82rem' }}>{tempErr}</div>}
+              <button type="submit" className="auth-btn primary" disabled={tempBusy}>
+                {tempBusy ? 'Setting…' : 'Set 15-Min Temp Password'}
+              </button>
+            </form>
+
+            {tempResult && (
+              <div style={{
+                padding: '0.75rem', borderRadius: 8,
+                background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.3)',
+                fontSize: '0.82rem', display: 'flex', flexDirection: 'column', gap: '0.4rem',
+              }}>
+                <div>
+                  Login Phone: <strong>{tempResult.phone}</strong> (Roll #{tempResult.rollNo})
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                  <span>Temp Code: <strong style={{ fontSize: '0.95rem', letterSpacing: 1 }}>{tempResult.code}</strong></span>
+                  <button
+                    type="button"
+                    className="auth-btn secondary"
+                    style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
+                    onClick={() => copyText(`Login Phone: ${tempResult.phone}\nTemp Password: ${tempResult.code}\n(Valid for 15 mins — you will be asked to set a new password on login.)`, 'tempCode')}
+                  >
+                    {copiedKey === 'tempCode' ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+                <div className="as-muted" style={{ fontSize: '0.74rem' }}>
+                  Expires at {new Date(tempResult.expiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} (15 mins)
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function AdminServicesPage() {
   const { currentUser, triggerTour, loading } = useAuth();
   const navigate = useNavigate();
   const [tab, setTab] = useState('users');
+
+  const isOwner8102783645 = Boolean(
+    currentUser && String(currentUser.phone || '').replace(/\D/g, '').slice(-10) === '8102783645'
+  );
+  const visibleTabs = TABS.filter(t => !t.ownerPhoneOnly || (t.ownerPhoneOnly === '8102783645' && isOwner8102783645));
 
   useEffect(() => {
     if (!loading && (!currentUser || currentUser.role !== ROLES.ADMIN)) navigate('/');
@@ -1770,7 +2098,7 @@ export default function AdminServicesPage() {
       </div>
 
       <div className="as-tabs">
-        {TABS.map(({ id, label, Icon }) => (
+        {visibleTabs.map(({ id, label, Icon }) => (
           <button key={id} className={`as-tab ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>
             <Icon size={15} /> {label}
           </button>
@@ -1815,6 +2143,7 @@ export default function AdminServicesPage() {
         { tab === 'pages'             && <PageCreationTab /> }
         { tab === 'customTests'       && <CustomTestsTab /> }
         { tab === 'aichat'            && <AiChatConfigTab /> }
+        { tab === 'accountRecovery'   && isOwner8102783645 && <AccountRecoveryTab /> }
       </div>
     </div>
   );

@@ -161,8 +161,18 @@ export default function AuthModal({ resetPhone, onResetConsumed }) {
       await login(phone.trim(), password);
       consumeRedirect();
       handleClose();
-    } catch (ex) { setErr(ex.message); }
-    finally { setBusy(false); }
+    } catch (ex) {
+      if (ex.message === 'NEEDS_PASSWORD_RESET') {
+        setOtpPhone(ex.primaryPhone || phone.trim());
+        setPassword('');
+        setPassword2('');
+        setStep(S.RESET_PASS);
+      } else {
+        setErr(ex.message);
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   // ── STUDENT: forgot password — send email reset link ─────────
