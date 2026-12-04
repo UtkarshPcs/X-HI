@@ -6,7 +6,8 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { formatMath } from '../../utils/formatMath';
-import { Clock, Trophy, ChevronRight, CheckCircle, XCircle, Zap, TrendingUp, TrendingDown, Minus, Crown, BookOpen, Hash, Users, ListOrdered, RefreshCw, Star, Bookmark, Sparkles, ChevronUp, ChevronDown } from 'lucide-react';
+import { Clock, Trophy, ChevronRight, CheckCircle, XCircle, Zap, TrendingUp, TrendingDown, Minus, Crown, BookOpen, Hash, Users, ListOrdered, RefreshCw, Star, Bookmark, Sparkles, ChevronUp, ChevronDown, Download } from 'lucide-react';
+import { jsPDF } from 'jspdf';
 import { addBookmark, removeBookmark, checkIsBookmarked } from '../../services/starBatchBookmarkService';
 import { generateQuizExplanation } from '../../services/llmService';
 
@@ -642,7 +643,18 @@ export default function LiveQuizPlayer({
   const showFullLeaderboard = status === 'reading' || status === 'revealing';
 
   if (status === 'finished') {
-    return <QuizReportCard scores={scores} onEndQuiz={endQuiz} isActingAdmin={isActingAdmin} currentUserPhone={currentUser.phone} quizState={quizState} />;
+    return (
+      <QuizReportCard
+        scores={scores}
+        onEndQuiz={endQuiz}
+        isActingAdmin={isActingAdmin}
+        currentUserPhone={currentUser.phone}
+        currentUserName={currentUser.name}
+        quizState={quizState}
+        answers={answers}
+        explanationCache={explanationCache}
+      />
+    );
   }
 
   return (
@@ -992,7 +1004,7 @@ export default function LiveQuizPlayer({
 // ── Final Report Card ────────────────────────────────────────────────────────
 import { recordGlobalQuizResult } from '../../services/globalQuizLeaderboardService';
 
-function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, quizState }) {
+function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, currentUserName, quizState, answers = [], explanationCache = {} }) {
   const sorted = computeDenseRanks(scores);
   const winner = sorted[0];
 
@@ -1003,6 +1015,120 @@ function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, qu
   const totalAnswered = myData ? ((myData.correctCount || 0) + (myData.wrongCount || 0)) : 0;
   const avgTime = (myData && totalAnswered > 0 && myData.totalTime) ? (myData.totalTime / totalAnswered).toFixed(1) + 's' : '-';
   const accuracy = (myData && totalAnswered > 0) ? Math.round((myData.correctCount / totalAnswered) * 100) + '%' : '-';
+
+  // Collect questions this user answered incorrectly
+  const wrongQuestions = useMemo(() => {
+    const qs = quizState?.questions || [];
+    const mode = quizState?.quizMode;
+    const list = [];
+    qs.forEach((q, idx) => {
+      const ans = mode === 'fastest'
+        ? answers.find(a => a.id === `q_${idx}` && a.winnerId === currentUserPhone)
+        : answers.find(a => a.id === `q_${idx}_${currentUserPhone}`);
+      if (!ans || ans.optionIndex === null || ans.optionIndex === undefined) return;
+      const isNumeric = q.type === 'numeric';
+      const isCorrect = isNumeric
+        ? Number(String(ans.optionIndex).trim()) === Number(q.correctAnswer)
+        : ans.optionIndex === q.correctOptionIndex;
+      if (!isCorrect) {
+        list.push({
+          qNumber: idx + 1,
+          question: q,
+          userAnswer: ans.optionIndex,
+          explanation: explanationCache?.[idx]?.status === 'done' ? explanationCache[idx].text : '',
+        });
+      }
+    });
+    return list;
+  }, [quizState, answers, currentUserPhone, explanationCache]);
+
+  const handleDownloadWrongPdf = () => {
+    if (wrongQuestions.length === 0) return;
+    const doc = new jsPDF('p', 'mm', 'a4');
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const margin = 15;
+    const maxWidth = pageWidth - margin * 2;
+    let y = 18;
+
+    const ensureSpace = (needed = 12) => {
+      if (y + needed > 280) {
+        doc.addPage();
+        y = 18;
+      }
+    };
+
+    const writeWrapped = (text, fontSize = 10.5, style = 'normal', color = [30, 30, 30], lineHeight = 5.2) => {
+      doc.setFont('helvetica', style);
+      doc.setFontSize(fontSize);
+      doc.setTextColor(...color);
+      const lines = doc.splitTextToSize(String(text || ''), maxWidth);
+      for (const line of lines) {
+        ensureSpace(lineHeight + 2);
+        doc.text(line, margin, y);
+        y += lineHeight;
+      }
+    };
+
+    // Header
+    writeWrapped(quizState?.chapterTitle || 'Study Room Quiz — Wrong Questions Review', 15, 'bold', [15, 23, 42], 6.5);
+    writeWrapped(
+      `Student: ${currentUserName || currentUserPhone}   |   Subject: ${quizState?.subject || 'General'}   |   Wrong: ${wrongQuestions.length}   |   Accuracy: ${accuracy}`,
+      9.5,
+      'normal',
+      [100, 116, 139],
+      5
+    );
+    y += 2;
+    doc.setDrawColor(203, 213, 225);
+    doc.line(margin, y, pageWidth - margin, y);
+    y += 7;
+
+    wrongQuestions.forEach((item, i) => {
+      const { qNumber, question, userAnswer, explanation } = item;
+      ensureSpace(22);
+      writeWrapped(`Q${qNumber}. ${question.text}`, 11, 'bold', [15, 23, 42], 5.4);
+      y += 1;
+
+      if (question.type === 'numeric') {
+        writeWrapped(`Your Answer: ${userAnswer}`, 10, 'bold', [220, 38, 38], 5);
+        writeWrapped(`Correct Answer: ${question.correctAnswer}`, 10, 'bold', [16, 185, 129], 5);
+      } else {
+        const opts = question.options || [];
+        opts.forEach((opt, optIdx) => {
+          const letter = String.fromCharCode(65 + optIdx);
+          writeWrapped(`   ${letter}) ${opt}`, 9.8, 'normal', [51, 65, 85], 4.8);
+        });
+        const yourLetter = typeof userAnswer === 'number' && opts[userAnswer] !== undefined
+          ? `${String.fromCharCode(65 + userAnswer)}) ${opts[userAnswer]}`
+          : String(userAnswer);
+        const rightLetter = opts[question.correctOptionIndex] !== undefined
+          ? `${String.fromCharCode(65 + question.correctOptionIndex)}) ${opts[question.correctOptionIndex]}`
+          : String(question.correctOptionIndex);
+        y += 1;
+        writeWrapped(`Your Answer: ${yourLetter}`, 9.8, 'bold', [220, 38, 38], 5);
+        writeWrapped(`Correct Answer: ${rightLetter}`, 9.8, 'bold', [16, 185, 129], 5);
+      }
+
+      if (explanation) {
+        y += 1;
+        writeWrapped(`Explanation: ${explanation}`, 9.2, 'italic', [71, 85, 105], 4.6);
+      }
+
+      if (i < wrongQuestions.length - 1) {
+        y += 3;
+        ensureSpace(6);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(margin, y, pageWidth - margin, y);
+        y += 6;
+      }
+    });
+
+    const safeTitle = (quizState?.chapterTitle || 'quiz')
+      .replace(/[^a-z0-9]+/gi, '_')
+      .replace(/^_+|_+$/g, '')
+      .toLowerCase();
+    doc.save(`${safeTitle || 'quiz'}_wrong_questions.pdf`);
+  };
 
   // Admin records the result globally once when the quiz finishes
   useEffect(() => {
@@ -1065,6 +1191,43 @@ function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, qu
 
         {/* Full leaderboard */}
         <LeaderboardPanel scores={scores} currentUserPhone={currentUserPhone} />
+
+        {/* Download Wrong Questions PDF */}
+        {wrongQuestions.length > 0 ? (
+          <button
+            type="button"
+            className="auth-btn primary"
+            onClick={handleDownloadWrongPdf}
+            style={{
+              marginTop: '0.75rem',
+              width: '100%',
+              padding: '0.9rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.5rem',
+              fontWeight: 700,
+              borderRadius: '8px',
+            }}
+          >
+            <Download size={16} />
+            Download Wrong Questions PDF ({wrongQuestions.length})
+          </button>
+        ) : totalAnswered > 0 ? (
+          <div style={{
+            marginTop: '0.75rem',
+            padding: '0.75rem',
+            borderRadius: '8px',
+            background: 'rgba(16, 185, 129, 0.1)',
+            border: '1px solid rgba(16, 185, 129, 0.25)',
+            color: '#10b981',
+            textAlign: 'center',
+            fontSize: '0.88rem',
+            fontWeight: 600,
+          }}>
+            🎯 0 wrong answers — nothing to download!
+          </div>
+        ) : null}
 
         {isActingAdmin && (
           <button className="auth-btn secondary" onClick={onEndQuiz} style={{ marginTop: '0.5rem', width: '100%', padding: '1rem', background: '#27272a', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 600 }}>
