@@ -29,6 +29,10 @@
       "destination": "/api/share?action=page"
     },
     {
+      "source": "/study-share/:roomId",
+      "destination": "/api/share?action=study-room&id=:roomId"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

@@ -14,6 +14,7 @@ import {
   addCoHost,
   removeCoHost,
   clearRoomScreen,
+  updateRoomSettings,
 } from '../services/studyRoomService';
 
 /**
@@ -95,9 +96,14 @@ export function useStudyRoom(roomId, ownerPhone) {
     await clearRoomScreen(roomId);
   }, [isPrivileged, roomId]);
 
+  const updateSettings = useCallback(async (settings) => {
+    if (!isPrivileged || !roomId) return;
+    await updateRoomSettings(roomId, settings);
+  }, [isPrivileged, roomId]);
+
   return { 
     room, loading, error, isOwner, isCoHost, isPrivileged, 
     changeVideo, toggleLock, kickMember, closeRoom,
-    promoteCoHost, demoteCoHost, clearScreen
+    promoteCoHost, demoteCoHost, clearScreen, updateSettings
   };
 }

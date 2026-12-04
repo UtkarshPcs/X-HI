@@ -4,6 +4,7 @@ import customTestShare from './_shares/custom-test-share.js';
 import noteShare from './_shares/note-share.js';
 import noticeShare from './_shares/notice-share.js';
 import pageShare from './_shares/page-share.js';
+import studyRoomShare from './_shares/study-room-share.js';
 
 export default async function handler(req, res) {
   let action = req.query?.action;
@@ -17,6 +18,7 @@ export default async function handler(req, res) {
     else if (last === 'note-share') action = 'note';
     else if (last === 'notice-share') action = 'notice';
     else if (last === 'page-share') action = 'page';
+    else if (url.pathname.startsWith('/study-share/')) action = 'study-room';
     else action = 'hw'; // fallback for /share/...
   }
 
@@ -26,6 +28,7 @@ export default async function handler(req, res) {
     case 'note': return noteShare(req, res);
     case 'notice': return noticeShare(req, res);
     case 'page': return pageShare(req, res);
+    case 'study-room': return studyRoomShare(req, res);
     case 'hw': 
     default: 
       return hwShare(req, res);

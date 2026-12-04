@@ -31,6 +31,7 @@ import { useLiveQuiz } from '../hooks/useLiveQuiz';
 import LiveQuizPlayer from '../components/study/LiveQuizPlayer';
 import QuizSetupModal from '../components/study/QuizSetupModal';
 import CustomJsonQuizModal from '../components/study/CustomJsonQuizModal';
+import RoomSettingsModal from '../components/study/RoomSettingsModal';
 import { startQuiz, pinMessage, unpinMessage, setTypingStatus } from '../services/studyRoomService';
 
 // ── Mobile: Chat / Members sub-tab bar (used inside the chat panel) ─────────
@@ -271,7 +272,7 @@ export default function StudyRoomPage() {
   const { currentUser, openModal }    = useAuth();
 
   // Core state from hooks
-  const { room, loading, error, isOwner, isPrivileged, changeVideo, toggleLock, kickMember, closeRoom, promoteCoHost, demoteCoHost, clearScreen } =
+  const { room, loading, error, isOwner, isPrivileged, changeVideo, toggleLock, kickMember, closeRoom, promoteCoHost, demoteCoHost, clearScreen, updateSettings } =
     useStudyRoom(roomId, currentUser?.phone);
 
   useEffect(() => {
@@ -296,6 +297,7 @@ export default function StudyRoomPage() {
   const prevMsgCount = useRef(messages.length);
   const [showQuizSetup, setShowQuizSetup] = useState(false);
   const [showJsonQuizSetup, setShowJsonQuizSetup] = useState(false);
+  const [showRoomSettings, setShowRoomSettings] = useState(false);
 
   const canUploadJsonQuiz = Boolean(
     currentUser && (
@@ -614,6 +616,14 @@ export default function StudyRoomPage() {
         />
       )}
 
+      {showRoomSettings && isPrivileged && (
+        <RoomSettingsModal
+          room={room}
+          onSave={updateSettings}
+          onClose={() => setShowRoomSettings(false)}
+        />
+      )}
+
       {/* Room header */}
       <RoomHeader
         room={room}
@@ -627,6 +637,7 @@ export default function StudyRoomPage() {
         onStartQuiz={isPrivileged ? handleStartQuizClick : undefined}
         onStartJsonQuiz={canUploadJsonQuiz ? () => setShowJsonQuizSetup(true) : undefined}
         onClearScreen={isPrivileged ? clearScreen : undefined}
+        onOpenSettings={isPrivileged ? () => setShowRoomSettings(true) : undefined}
       />
 
       {/* ── Desktop layout (unchanged) ─────────────────────────────────── */}

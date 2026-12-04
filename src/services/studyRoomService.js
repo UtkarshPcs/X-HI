@@ -223,6 +223,20 @@ export async function updateRoomVideo(roomId, newUrl) {
 }
 
 /**
+ * Updates study room metadata (name, description, thumbnailUrl, logoUrl) for UI & OG previews.
+ * @param {string} roomId
+ * @param {{ name?: string, description?: string, thumbnailUrl?: string, logoUrl?: string }} settings
+ */
+export async function updateRoomSettings(roomId, { name, description, thumbnailUrl, logoUrl }) {
+  const payload = { updatedAt: Date.now() };
+  if (typeof name === 'string' && name.trim()) payload.name = name.trim();
+  if (description !== undefined) payload.description = String(description || '').trim();
+  if (thumbnailUrl !== undefined) payload.thumbnailUrl = String(thumbnailUrl || '').trim();
+  if (logoUrl !== undefined) payload.logoUrl = String(logoUrl || '').trim();
+  await updateDoc(doc(db, ROOMS_COL, roomId), payload);
+}
+
+/**
  * Adds a co-host to the room.
  * @param {string} roomId 
  * @param {string} phone 

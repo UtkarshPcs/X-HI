@@ -7,7 +7,7 @@
 import { memo, useState } from 'react';
 import {
   Users, Copy, Check, Lock, Unlock,
-  Video, StopCircle, ArrowLeft, ExternalLink, Play, MonitorOff, FileJson
+  Video, StopCircle, ArrowLeft, ExternalLink, Play, MonitorOff, FileJson, Settings
 } from 'lucide-react';
 import { isValidYouTubeUrl } from '../../services/studyRoomService';
 
@@ -27,7 +27,7 @@ import { isValidYouTubeUrl } from '../../services/studyRoomService';
  */
 const RoomHeader = memo(function RoomHeader({
   room, memberCount, isOwner, isPrivileged,
-  onChangeVideo, onToggleLock, onEndRoom, onBack, onStartQuiz, onStartJsonQuiz, onClearScreen
+  onChangeVideo, onToggleLock, onEndRoom, onBack, onStartQuiz, onStartJsonQuiz, onClearScreen, onOpenSettings
 }) {
   const [copied, setCopied]           = useState(false);
   const [showVideoForm, setShowVideoForm] = useState(false);
@@ -35,7 +35,7 @@ const RoomHeader = memo(function RoomHeader({
   const [urlError, setUrlError]       = useState('');
 
   function copyRoomCode() {
-    const shareUrl = `${window.location.origin}/study-together/${room.id}`;
+    const shareUrl = `${window.location.origin}/study-share/${room.id}`;
     navigator.clipboard.writeText(shareUrl).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
@@ -72,6 +72,13 @@ const RoomHeader = memo(function RoomHeader({
         <button style={styles.backBtn} onClick={onBack} aria-label="Leave room" title="Leave room">
           <ArrowLeft size={18} />
         </button>
+        {room.logoUrl && (
+          <img
+            src={room.logoUrl}
+            alt={`${room.name} logo`}
+            style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'cover', flexShrink: 0, border: '1px solid var(--border)' }}
+          />
+        )}
         <div style={styles.titleWrap}>
           <h1 style={styles.title}>{room.name}</h1>
           <div style={styles.meta}>
@@ -161,6 +168,18 @@ const RoomHeader = memo(function RoomHeader({
             aria-label="Clear Screen"
           >
             <MonitorOff size={16} />
+          </button>
+        )}
+
+        {/* Privileged: room settings (description, thumbnail, logo) */}
+        {isPrivileged && onOpenSettings && (
+          <button
+            style={styles.iconBtn}
+            onClick={onOpenSettings}
+            title="Room Settings (Description, Thumbnail & Logo)"
+            aria-label="Room Settings"
+          >
+            <Settings size={16} />
           </button>
         )}
 

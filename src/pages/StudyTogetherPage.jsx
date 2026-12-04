@@ -36,7 +36,11 @@ function RoomCard({ room, onJoin, isAdmin }) {
       {/* Header row */}
       <div style={cardStyles.top}>
         <div style={cardStyles.iconWrap}>
-          <BookOpen size={18} color="var(--primary)" />
+          {room.logoUrl ? (
+            <img src={room.logoUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} />
+          ) : (
+            <BookOpen size={18} color="var(--primary)" />
+          )}
         </div>
         <div style={cardStyles.info}>
           <h3 style={cardStyles.name}>{room.name}</h3>
@@ -48,6 +52,12 @@ function RoomCard({ room, onJoin, isAdmin }) {
           </span>
         )}
       </div>
+
+      {room.description && (
+        <p style={{ margin: '0 0 0.55rem', fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+          {room.description}
+        </p>
+      )}
 
       {/* Stats row */}
       <div style={cardStyles.stats}>
