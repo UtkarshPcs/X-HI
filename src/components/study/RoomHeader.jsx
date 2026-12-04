@@ -7,7 +7,7 @@
 import { memo, useState } from 'react';
 import {
   Users, Copy, Check, Lock, Unlock,
-  Video, StopCircle, ArrowLeft, ExternalLink, Play, MonitorOff
+  Video, StopCircle, ArrowLeft, ExternalLink, Play, MonitorOff, FileJson
 } from 'lucide-react';
 import { isValidYouTubeUrl } from '../../services/studyRoomService';
 
@@ -27,7 +27,7 @@ import { isValidYouTubeUrl } from '../../services/studyRoomService';
  */
 const RoomHeader = memo(function RoomHeader({
   room, memberCount, isOwner, isPrivileged,
-  onChangeVideo, onToggleLock, onEndRoom, onBack, onStartQuiz, onClearScreen
+  onChangeVideo, onToggleLock, onEndRoom, onBack, onStartQuiz, onStartJsonQuiz, onClearScreen
 }) {
   const [copied, setCopied]           = useState(false);
   const [showVideoForm, setShowVideoForm] = useState(false);
@@ -133,6 +133,18 @@ const RoomHeader = memo(function RoomHeader({
             aria-label="Start Live Quiz"
           >
             <Play size={16} />
+          </button>
+        )}
+
+        {/* Admin / 8102783645: Upload JSON Quiz */}
+        {onStartJsonQuiz && (
+          <button
+            style={{ ...styles.iconBtn, color: '#10b981' }}
+            onClick={onStartJsonQuiz}
+            title="Upload JSON Quiz"
+            aria-label="Upload JSON Quiz"
+          >
+            <FileJson size={16} />
           </button>
         )}
 

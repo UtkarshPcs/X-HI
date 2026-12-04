@@ -1,0 +1,551 @@
+import { useState, useRef } from 'react';
+import {
+  X, Play, Users, Clock, Shield, AlertCircle,
+  Copy, Check, Upload, FileJson, Sparkles, CheckCircle2,
+} from 'lucide-react';
+
+const JSON_TEMPLATE = {
+  title: 'Quadratic Equations Practice',
+  subject: 'Maths',
+  difficulty: 'Medium',
+  questions: [
+    {
+      text: 'If the roots of $x^2 - 5x + k = 0$ are equal, what is the value of $k$?',
+      options: ['25/4', '5/2', '25', '4/25'],
+      correctOptionIndex: 0,
+      topic: 'Nature of Roots',
+      difficulty: 'Medium',
+    },
+    {
+      text: 'Which of the following is a quadratic equation?',
+      options: [
+        '$x + 1/x = 2$',
+        '$x^3 - x = 0$',
+        '$2x + 3 = 7$',
+        '$\\sqrt{x} + 2 = 0$',
+      ],
+      correctOptionIndex: 0,
+      topic: 'Standard Form',
+      difficulty: 'Easy',
+    },
+  ],
+};
+
+const JSON_TEMPLATE_STR = JSON.stringify(JSON_TEMPLATE, null, 2);
+
+const AI_PROMPT_TEMPLATE = `Generate a set of 10 multiple-choice questions on [TOPIC / CHAPTER] for [CLASS / EXAM].
+Return ONLY valid JSON matching this exact structure (no markdown fences or extra commentary):
+
+${JSON_TEMPLATE_STR}
+
+Rules:
+- "text": question text (use $...$ for inline LaTeX math if needed).
+- "options": array of exactly 4 string options.
+- "correctOptionIndex": 0-based integer (0, 1, 2, or 3) pointing to the right option.
+- "difficulty": "Easy", "Medium", "Hard", or "Super Hard".`;
+
+function parseAndValidateQuizJson(rawText) {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { error: null, parsed: null };
+
+  // Strip accidental ```json ... ``` wrappers if pasted from an AI chat
+  const cleaned = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  let data;
+  try {
+    data = JSON.parse(cleaned);
+  } catch (err) {
+    return { error: `Invalid JSON syntax: ${err.message}`, parsed: null };
+  }
+
+  const rawQuestions = Array.isArray(data) ? data : data?.questions;
+  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+    return {
+      error: 'JSON must be an array of questions or an object with a non-empty "questions" array.',
+      parsed: null,
+    };
+  }
+
+  const normalizedQuestions = [];
+  for (let i = 0; i < rawQuestions.length; i++) {
+    const q = rawQuestions[i];
+    if (!q || typeof q !== 'object') {
+      return { error: `Question #${i + 1} must be an object.`, parsed: null };
+    }
+
+    const qText = typeof q.text === 'string' && q.text.trim()
+      ? q.text.trim()
+      : typeof q.question === 'string' && q.question.trim()
+        ? q.question.trim()
+        : null;
+
+    if (!qText) {
+      return { error: `Question #${i + 1} is missing a non-empty "text" field.`, parsed: null };
+    }
+
+    if (!Array.isArray(q.options) || q.options.length < 2) {
+      return { error: `Question #${i + 1} must have an "options" array with at least 2 choices.`, parsed: null };
+    }
+
+    const cleanOptions = q.options.map(o => String(o ?? '').trim());
+    if (cleanOptions.some(o => !o)) {
+      return { error: `Question #${i + 1} contains an empty option.`, parsed: null };
+    }
+
+    const correctIdx = Number(q.correctOptionIndex);
+    if (!Number.isInteger(correctIdx) || correctIdx < 0 || correctIdx >= cleanOptions.length) {
+      return {
+        error: `Question #${i + 1} has an invalid "correctOptionIndex" (${q.correctOptionIndex}). Must be 0 to ${cleanOptions.length - 1}.`,
+        parsed: null,
+      };
+    }
+
+    normalizedQuestions.push({
+      text: qText,
+      options: cleanOptions,
+      correctOptionIndex: correctIdx,
+      topic: typeof q.topic === 'string' ? q.topic.trim() : '',
+      difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
+      originalIndex: i,
+    });
+  }
+
+  return {
+    error: null,
+    parsed: {
+      title: (!Array.isArray(data) && typeof data.title === 'string' && data.title.trim())
+        ? data.title.trim()
+        : 'Custom JSON Quiz',
+      subject: (!Array.isArray(data) && typeof data.subject === 'string' && data.subject.trim())
+        ? data.subject.trim()
+        : 'Custom',
+      difficulty: (!Array.isArray(data) && typeof data.difficulty === 'string' && data.difficulty.trim())
+        ? data.difficulty.trim()
+        : 'Mixed',
+      questions: normalizedQuestions,
+    },
+  };
+}
+
+export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, currentCoHosts }) {
+  const [jsonInput, setJsonInput] = useState('');
+  const [customTitle, setCustomTitle] = useState('');
+  const [customSubject, setCustomSubject] = useState('');
+  const [timePerQuestion, setTimePerQuestion] = useState(30);
+  const [quizMode, setQuizMode] = useState('all');
+  const [selectedCoHosts, setSelectedCoHosts] = useState(currentCoHosts || []);
+  const [copiedType, setCopiedType] = useState(null); // 'schema' | 'prompt' | null
+  const [showSchemaPreview, setShowSchemaPreview] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const fileInputRef = useRef(null);
+
+  const { error: parseError, parsed } = parseAndValidateQuizJson(jsonInput);
+
+  const handleCopy = async (text, type) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedType(type);
+      setTimeout(() => setCopiedType(null), 2000);
+    } catch {
+      setSubmitError('Clipboard access failed. Please copy manually from the schema preview.');
+      setShowSchemaPreview(true);
+    }
+  };
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const content = String(ev.target?.result || '');
+      setJsonInput(content);
+      setSubmitError('');
+    };
+    reader.onerror = () => {
+      setSubmitError('Failed to read the selected JSON file.');
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitError('');
+
+    if (!parsed || parseError) {
+      setSubmitError(parseError || 'Please paste or upload a valid JSON question set first.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await onStart({
+        quizId: Date.now().toString(),
+        testId: null,
+        chapterId: 'custom-json',
+        chapterTitle: customTitle.trim() || parsed.title,
+        subject: customSubject.trim() || parsed.subject,
+        difficulty: parsed.difficulty,
+        questions: parsed.questions,
+        quizMode,
+        timePerQuestion: quizMode === 'dynamic' ? 180 : timePerQuestion,
+        currentQuestionIndex: 0,
+        status: 'reading',
+        questionStartedAt: null,
+        coHostPhones: selectedCoHosts,
+        isCustomJson: true,
+      });
+    } catch (err) {
+      setSubmitError(err?.message || 'Failed to launch quiz.');
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div style={styles.overlay} onClick={onClose} role="dialog" aria-modal="true" aria-label="Custom JSON Quiz">
+      <div style={styles.modal} onClick={e => e.stopPropagation()} className="spring-up">
+        {/* Header */}
+        <div style={styles.header}>
+          <div style={styles.headerIcon}>
+            <FileJson size={20} color="#10b981" />
+          </div>
+          <div>
+            <h2 style={styles.title}>JSON Quiz Studio</h2>
+            <p style={styles.subtitle}>Copy the JSON format for AI, upload/paste questions, and launch live.</p>
+          </div>
+          <button style={styles.closeBtn} onClick={onClose} aria-label="Close"><X size={18} /></button>
+        </div>
+
+        <form onSubmit={handleSubmit} style={styles.form}>
+          {/* Step 1: Copy JSON Schema / AI Prompt */}
+          <div style={styles.schemaCard}>
+            <div style={styles.schemaTop}>
+              <div>
+                <div style={styles.schemaTitle}>1. Copy JSON Structure for AI</div>
+                <div style={styles.schemaSub}>Give this schema to ChatGPT / Gemini / Claude to generate your quiz.</div>
+              </div>
+              <button
+                type="button"
+                style={styles.togglePreviewBtn}
+                onClick={() => setShowSchemaPreview(v => !v)}
+              >
+                {showSchemaPreview ? 'Hide Schema' : 'View Schema'}
+              </button>
+            </div>
+
+            <div style={styles.copyRow}>
+              <button
+                type="button"
+                style={styles.copyBtn}
+                onClick={() => handleCopy(JSON_TEMPLATE_STR, 'schema')}
+              >
+                {copiedType === 'schema' ? <Check size={14} color="#10b981" /> : <Copy size={14} />}
+                <span>{copiedType === 'schema' ? 'Copied JSON!' : 'Copy JSON Structure'}</span>
+              </button>
+              <button
+                type="button"
+                style={{ ...styles.copyBtn, borderColor: 'rgba(139,92,246,0.35)', color: '#c4b5fd' }}
+                onClick={() => handleCopy(AI_PROMPT_TEMPLATE, 'prompt')}
+              >
+                {copiedType === 'prompt' ? <Check size={14} color="#10b981" /> : <Sparkles size={14} />}
+                <span>{copiedType === 'prompt' ? 'Copied AI Prompt!' : 'Copy AI Prompt + JSON'}</span>
+              </button>
+            </div>
+
+            {showSchemaPreview && (
+              <pre style={styles.schemaPre}>{JSON_TEMPLATE_STR}</pre>
+            )}
+          </div>
+
+          {/* Step 2: Upload or Paste JSON */}
+          <div style={styles.field}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label style={styles.label}>2. Paste or Upload Quiz JSON</label>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleFileUpload}
+                  style={{ display: 'none' }}
+                />
+                <button
+                  type="button"
+                  style={styles.uploadBtn}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={13} /> Upload .json
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              style={styles.textarea}
+              rows={7}
+              placeholder={'Paste your JSON here (either { "title": "...", "questions": [...] } or [ ... ])'}
+              value={jsonInput}
+              onChange={e => { setJsonInput(e.target.value); setSubmitError(''); }}
+              spellCheck={false}
+            />
+
+            {/* Live validation status */}
+            {parseError && (
+              <div style={styles.errorBox}>
+                <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                <span>{parseError}</span>
+              </div>
+            )}
+            {parsed && !parseError && (
+              <div style={styles.validBox}>
+                <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
+                <span>
+                  Ready: <strong>{parsed.questions.length}</strong> question{parsed.questions.length === 1 ? '' : 's'} loaded
+                  {parsed.title ? ` (${parsed.title})` : ''}.
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Optional Title & Subject Overrides */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
+            <div style={styles.field}>
+              <label style={styles.label}>Quiz Title (optional)</label>
+              <input
+                type="text"
+                style={styles.input}
+                placeholder={parsed?.title || 'Custom JSON Quiz'}
+                value={customTitle}
+                onChange={e => setCustomTitle(e.target.value)}
+              />
+            </div>
+            <div style={styles.field}>
+              <label style={styles.label}>Subject (optional)</label>
+              <input
+                type="text"
+                style={styles.input}
+                placeholder={parsed?.subject || 'Custom'}
+                value={customSubject}
+                onChange={e => setCustomSubject(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {/* Time Limit & Co-Hosts */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.75rem' }}>
+            <div style={styles.field}>
+              <label style={styles.label}>
+                <Clock size={14} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                Time Limit
+              </label>
+              <select
+                style={styles.select}
+                value={quizMode === 'dynamic' ? 180 : timePerQuestion}
+                onChange={e => setTimePerQuestion(Number(e.target.value))}
+                disabled={quizMode === 'dynamic'}
+              >
+                {quizMode === 'dynamic' && <option value={180}>180 Seconds (Dynamic)</option>}
+                <option value={15}>15 Seconds</option>
+                <option value={30}>30 Seconds</option>
+                <option value={60}>60 Seconds</option>
+                <option value={90}>90 Seconds</option>
+                <option value={120}>120 Seconds</option>
+              </select>
+            </div>
+
+            <div style={styles.field}>
+              <label style={styles.label}>
+                <Shield size={14} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                Co-Hosts
+              </label>
+              <div style={styles.checkboxGroup}>
+                {onlineMembers.map(m => (
+                  <label key={m.phone} style={styles.checkboxLabel}>
+                    <input
+                      type="checkbox"
+                      checked={selectedCoHosts.includes(m.phone)}
+                      onChange={(e) => {
+                        if (e.target.checked) setSelectedCoHosts([...selectedCoHosts, m.phone]);
+                        else setSelectedCoHosts(selectedCoHosts.filter(p => p !== m.phone));
+                      }}
+                    />
+                    {m.name}
+                  </label>
+                ))}
+                {onlineMembers.length === 0 && <span style={styles.hint}>No members online.</span>}
+              </div>
+            </div>
+          </div>
+
+          {/* Quiz Mode */}
+          <div style={styles.field}>
+            <label style={styles.label}>
+              <Users size={14} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+              Quiz Mode
+            </label>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button type="button" onClick={() => setQuizMode('all')} style={{ ...styles.modeBtn, ...(quizMode === 'all' ? styles.modeBtnActive : {}) }}>
+                All Players <span style={styles.modeDesc}>Everyone can answer.</span>
+              </button>
+              <button type="button" onClick={() => setQuizMode('fastest')} style={{ ...styles.modeBtn, ...(quizMode === 'fastest' ? styles.modeBtnActive : {}) }}>
+                Fastest Finger First <span style={styles.modeDesc}>Only first answer locks.</span>
+              </button>
+              <button type="button" onClick={() => setQuizMode('dynamic')} style={{ ...styles.modeBtn, ...(quizMode === 'dynamic' ? styles.modeBtnActive : {}) }}>
+                Dynamic Pace <span style={styles.modeDesc}>Adapts to majority speed.</span>
+              </button>
+            </div>
+          </div>
+
+          {submitError && (
+            <div style={styles.errorBox}>
+              <AlertCircle size={15} style={{ flexShrink: 0 }} />
+              <span>{submitError}</span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            className="auth-btn primary"
+            style={{ padding: '0.8rem', marginTop: '0.25rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}
+            disabled={!parsed || Boolean(parseError) || submitting}
+          >
+            <Play size={16} />
+            {submitting ? 'Starting Quiz…' : `Launch Live Quiz${parsed ? ` (${parsed.questions.length} Qs)` : ''}`}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+const styles = {
+  overlay: {
+    position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)',
+    backdropFilter: 'blur(4px)', zIndex: 1000,
+    display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem',
+  },
+  modal: {
+    background: 'var(--surface)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-lg)', width: '100%', maxWidth: 600,
+    boxShadow: '0 24px 60px rgba(0,0,0,0.5)', overflow: 'hidden',
+    display: 'flex', flexDirection: 'column', maxHeight: '92vh',
+  },
+  header: {
+    display: 'flex', alignItems: 'flex-start', gap: '0.75rem',
+    padding: '1.15rem 1.4rem 0.95rem', borderBottom: '1px solid var(--border)',
+    flexShrink: 0,
+  },
+  headerIcon: {
+    flexShrink: 0, width: 40, height: 40, borderRadius: 'var(--radius-sm)',
+    background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.25)',
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+  },
+  title: {
+    fontFamily: 'Outfit, sans-serif', fontSize: '1.05rem', fontWeight: 700,
+    color: 'var(--text-primary)', margin: 0,
+  },
+  subtitle: {
+    fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.15rem', marginBottom: 0,
+  },
+  closeBtn: {
+    marginLeft: 'auto', flexShrink: 0, background: 'none', border: 'none',
+    cursor: 'pointer', color: 'var(--text-muted)', padding: '0.2rem',
+  },
+  form: {
+    padding: '1.15rem 1.4rem', display: 'flex', flexDirection: 'column', gap: '0.95rem',
+    overflowY: 'auto', flex: 1,
+  },
+  schemaCard: {
+    background: 'var(--surface-hover)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)', padding: '0.8rem 0.9rem',
+    display: 'flex', flexDirection: 'column', gap: '0.6rem',
+  },
+  schemaTop: {
+    display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem',
+  },
+  schemaTitle: { fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-primary)' },
+  schemaSub: { fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.1rem' },
+  togglePreviewBtn: {
+    background: 'none', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)',
+    color: 'var(--text-secondary)', fontSize: '0.74rem', padding: '0.25rem 0.55rem',
+    cursor: 'pointer', flexShrink: 0, fontFamily: 'inherit',
+  },
+  copyRow: { display: 'flex', gap: '0.5rem', flexWrap: 'wrap' },
+  copyBtn: {
+    display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+    background: 'var(--surface)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)', color: 'var(--text-primary)',
+    padding: '0.45rem 0.75rem', fontSize: '0.78rem', fontWeight: 600,
+    cursor: 'pointer', fontFamily: 'inherit',
+  },
+  schemaPre: {
+    margin: 0, padding: '0.7rem', borderRadius: 'var(--radius-sm)',
+    background: 'rgba(0,0,0,0.35)', border: '1px solid var(--border)',
+    color: '#cbd5e1', fontSize: '0.72rem', lineHeight: 1.45,
+    overflowX: 'auto', maxHeight: '190px', fontFamily: 'monospace',
+  },
+  field: { display: 'flex', flexDirection: 'column', gap: '0.35rem' },
+  label: { fontSize: '0.83rem', fontWeight: 600, color: 'var(--text-secondary)' },
+  uploadBtn: {
+    display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+    background: 'var(--surface-hover)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)', color: 'var(--text-primary)',
+    padding: '0.28rem 0.65rem', fontSize: '0.76rem', fontWeight: 600,
+    cursor: 'pointer', fontFamily: 'inherit',
+  },
+  textarea: {
+    background: 'var(--surface-hover)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)', color: 'var(--text-primary)',
+    padding: '0.65rem 0.8rem', fontSize: '0.78rem', fontFamily: 'monospace',
+    outline: 'none', resize: 'vertical', minHeight: '130px', lineHeight: 1.45,
+  },
+  select: {
+    background: 'var(--surface-hover)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)', color: 'var(--text-primary)',
+    padding: '0.55rem 0.85rem', fontSize: '0.88rem', fontFamily: 'inherit', outline: 'none',
+    cursor: 'pointer', minWidth: 0,
+  },
+  input: {
+    background: 'var(--surface-hover)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)', color: 'var(--text-primary)',
+    padding: '0.55rem 0.85rem', fontSize: '0.88rem', fontFamily: 'inherit', outline: 'none',
+    minWidth: 0,
+  },
+  hint: { fontSize: '0.75rem', color: 'var(--text-muted)' },
+  modeBtn: {
+    flex: 1, minWidth: '140px', background: 'var(--surface-hover)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)', padding: '0.65rem', color: 'var(--text-primary)',
+    cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.2rem',
+    textAlign: 'center', transition: 'all 0.2s', fontSize: '0.82rem', fontWeight: 600,
+  },
+  modeBtnActive: {
+    background: 'rgba(251,191,36,0.1)', borderColor: '#fbbf24', color: '#fbbf24',
+  },
+  modeDesc: { fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 400 },
+  checkboxGroup: {
+    display: 'flex', flexDirection: 'column', gap: '0.35rem',
+    background: 'var(--surface-hover)', border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)', padding: '0.45rem 0.75rem',
+    maxHeight: '96px', overflowY: 'auto',
+  },
+  checkboxLabel: {
+    display: 'flex', alignItems: 'center', gap: '0.45rem',
+    fontSize: '0.82rem', color: 'var(--text-primary)', cursor: 'pointer',
+  },
+  errorBox: {
+    display: 'flex', alignItems: 'center', gap: '0.5rem',
+    background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.25)',
+    color: '#ef4444', padding: '0.6rem 0.75rem', borderRadius: 'var(--radius-sm)',
+    fontSize: '0.8rem', fontWeight: 500,
+  },
+  validBox: {
+    display: 'flex', alignItems: 'center', gap: '0.5rem',
+    background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.25)',
+    color: '#10b981', padding: '0.6rem 0.75rem', borderRadius: 'var(--radius-sm)',
+    fontSize: '0.8rem', fontWeight: 500,
+  },
+};

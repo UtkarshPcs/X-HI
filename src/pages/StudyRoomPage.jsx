@@ -19,6 +19,7 @@ import {
   Monitor, Play, Lock,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { ROLES } from '../auth/roles';
 import { useStudyRoom } from '../hooks/useStudyRoom';
 import { useRoomChat } from '../hooks/useRoomChat';
 import { useRoomPresence } from '../hooks/useRoomPresence';
@@ -29,6 +30,7 @@ import RoomHeader from '../components/study/RoomHeader';
 import { useLiveQuiz } from '../hooks/useLiveQuiz';
 import LiveQuizPlayer from '../components/study/LiveQuizPlayer';
 import QuizSetupModal from '../components/study/QuizSetupModal';
+import CustomJsonQuizModal from '../components/study/CustomJsonQuizModal';
 import { startQuiz, pinMessage, unpinMessage } from '../services/studyRoomService';
 
 // ── Mobile: Chat / Members sub-tab bar (used inside the chat panel) ─────────
@@ -293,6 +295,15 @@ export default function StudyRoomPage() {
   const [unreadCount, setUnreadCount] = useState(0);
   const prevMsgCount = useRef(messages.length);
   const [showQuizSetup, setShowQuizSetup] = useState(false);
+  const [showJsonQuizSetup, setShowJsonQuizSetup] = useState(false);
+
+  const canUploadJsonQuiz = Boolean(
+    currentUser && (
+      currentUser.isAdmin ||
+      currentUser.role === ROLES.ADMIN ||
+      String(currentUser.phone || '').replace(/\D/g, '').slice(-10) === '8102783645'
+    )
+  );
 
   // Track unread messages on mobile when chat tab isn't active
   const handleStartQuizClick = useCallback(() => {
@@ -383,6 +394,7 @@ export default function StudyRoomPage() {
   const handleStartQuiz = async (quizData) => {
     await startQuiz(roomId, quizData);
     setShowQuizSetup(false);
+    setShowJsonQuizSetup(false);
   };
 
   // ── Login gate ─────────────────────────────────────────────────────────────
@@ -591,6 +603,15 @@ export default function StudyRoomPage() {
         />
       )}
 
+      {showJsonQuizSetup && canUploadJsonQuiz && (
+        <CustomJsonQuizModal
+          onClose={() => setShowJsonQuizSetup(false)}
+          onStart={handleStartQuiz}
+          onlineMembers={members}
+          currentCoHosts={room.coHostPhones || []}
+        />
+      )}
+
       {/* Room header */}
       <RoomHeader
         room={room}
@@ -602,6 +623,7 @@ export default function StudyRoomPage() {
         onEndRoom={handleEndRoom}
         onBack={handleLeave}
         onStartQuiz={isPrivileged ? handleStartQuizClick : undefined}
+        onStartJsonQuiz={canUploadJsonQuiz ? () => setShowJsonQuizSetup(true) : undefined}
         onClearScreen={isPrivileged ? clearScreen : undefined}
       />
 

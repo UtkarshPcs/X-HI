@@ -246,7 +246,9 @@ export async function removeCoHost(roomId, phone) {
  */
 export async function startQuiz(roomId, quizState) {
   const roomRef = doc(db, ROOMS_COL, roomId);
-  const qIds = quizState.questions ? quizState.questions.map(q => q.originalIndex) : [];
+  const qIds = (!quizState.isCustomJson && quizState.testId && quizState.questions)
+    ? quizState.questions.map(q => q.originalIndex).filter(idx => idx !== undefined)
+    : [];
   
   const updates = {
     mode: 'quiz',

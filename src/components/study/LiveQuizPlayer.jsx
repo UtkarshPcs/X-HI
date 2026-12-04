@@ -821,7 +821,7 @@ export default function LiveQuizPlayer({
           </div>
 
           {/* Admin Replace Question Button */}
-          {isActingAdmin && status === 'active' && (
+          {isActingAdmin && status === 'active' && Boolean(quizState.testId) && (
             <div style={{ marginTop: '1.5rem', display: 'flex', justifyContent: 'center' }}>
               <button 
                 className="auth-btn secondary" 
