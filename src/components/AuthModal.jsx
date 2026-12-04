@@ -339,9 +339,9 @@ export default function AuthModal({ resetPhone, onResetConsumed }) {
             <label>Phone Number</label>
             <input value={phone} onChange={e => setPhone(e.target.value)}
               type="tel" placeholder="10-digit mobile number" maxLength={10} required autoFocus />
-            <label>Password</label>
+            <label>Password / Temp Code</label>
             <input value={password} onChange={e => setPassword(e.target.value)}
-              type="password" placeholder="Your password" required />
+              type="password" placeholder="Your password or 15-min temp code" required />
             {err && <p className="auth-err">{err}</p>}
             <button className="auth-btn primary" type="submit" disabled={busy}>
               {busy ? 'Logging in…' : 'Login'}
@@ -364,6 +364,9 @@ export default function AuthModal({ resetPhone, onResetConsumed }) {
           <form className="auth-step" onSubmit={handleSendResetLink}>
             <h2>Reset Password</h2>
             <p className="auth-sub">Enter your registered phone number. A reset link will be sent to your verified email.</p>
+            <p className="auth-sub" style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '-0.35rem' }}>
+              Have a 15-min temp code from admin? Go back to Login and enter it in the Password box.
+            </p>
             <label>Phone Number</label>
             <input value={otpPhone} onChange={e => setOtpPhone(e.target.value)}
               type="tel" placeholder="Your registered phone" maxLength={10} required autoFocus />

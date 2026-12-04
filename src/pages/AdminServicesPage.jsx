@@ -1825,9 +1825,10 @@ function AccountRecoveryTab() {
 
     setEmailBusy(true);
     try {
-      await adminSetUserEmail(targetUser.phone, cleanEmail);
+      const targetId = targetUser._docId || targetUser.phone;
+      await adminSetUserEmail(targetId, cleanEmail);
       const code = generateRecoveryCode(6);
-      const expiresAt = await adminSetTempPassword(targetUser.phone, code, 15);
+      const expiresAt = await adminSetTempPassword(targetId, code, 15);
 
       let emailLinkSent = false;
       let linkWarning = '';
@@ -1867,7 +1868,8 @@ function AccountRecoveryTab() {
 
     setTempBusy(true);
     try {
-      const expiresAt = await adminSetTempPassword(targetUser.phone, cleanTemp, 15);
+      const targetId = targetUser._docId || targetUser.phone;
+      const expiresAt = await adminSetTempPassword(targetId, cleanTemp, 15);
       setTempResult({
         phone: targetUser.phone,
         rollNo: targetUser.rollNo,

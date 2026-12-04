@@ -72,11 +72,17 @@ export async function loginUser(phone, password) {
   const hash = await sha256(password);
 
   // Check 15-minute admin temporary password / recovery code first
-  if (user.tempPasswordHash && hash === user.tempPasswordHash) {
-    if (!user.tempPasswordExpiresAt || Date.now() > user.tempPasswordExpiresAt) {
-      throw new Error('This temporary password/code has expired (valid for 15 minutes). Request a new one.');
+  // (tolerate accidental leading/trailing spaces and lowercase typing for generated codes)
+  if (user.tempPasswordHash) {
+    const trimmed = password.trim();
+    const trimmedHash = trimmed === password ? hash : await sha256(trimmed);
+    const upperHash = trimmed.toUpperCase() === trimmed ? trimmedHash : await sha256(trimmed.toUpperCase());
+    if (hash === user.tempPasswordHash || trimmedHash === user.tempPasswordHash || upperHash === user.tempPasswordHash) {
+      if (!user.tempPasswordExpiresAt || Date.now() > user.tempPasswordExpiresAt) {
+        throw new Error('This temporary password/code has expired (valid for 15 minutes). Request a new one.');
+      }
+      return { __needsPasswordReset: true, phone: user.phone };
     }
-    return { __needsPasswordReset: true, phone: user.phone };
   }
 
   // Post-merge: passwordHash cleared, user must set a new one
@@ -241,8 +247,10 @@ export async function getUserByEmail(email) {
 export async function getUserByRollNo(rollNo) {
   const q = query(collection(db, 'users'), where('rollNo', '==', Number(rollNo)));
   const snap = await getDocs(q);
-  const active = snap.docs.map(d => d.data()).find(u => !u.mergedInto);
-  return active || null;
+  const activeDoc = snap.docs.find(d => !d.data().mergedInto);
+  if (!activeDoc) return null;
+  const data = activeDoc.data();
+  return { ...data, _docId: activeDoc.id, phone: data.phone || activeDoc.id };
 }
 
 export async function adminSetUserEmail(phone, email) {
