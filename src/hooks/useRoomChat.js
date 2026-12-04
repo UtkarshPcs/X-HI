@@ -25,11 +25,11 @@ export function useRoomChat(roomId, currentUser) {
     return unsub;
   }, [roomId]);
 
-  const send = useCallback(async (text) => {
+  const send = useCallback(async (text, replyTo = null) => {
     if (!roomId || !currentUser || !text.trim()) return;
     setSending(true);
     try {
-      await sendMessage(roomId, currentUser, text);
+      await sendMessage(roomId, currentUser, text, replyTo);
     } finally {
       setSending(false);
     }

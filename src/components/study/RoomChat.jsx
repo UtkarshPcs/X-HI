@@ -5,7 +5,7 @@
  */
 
 import { memo, useRef, useEffect, useState, useCallback } from 'react';
-import { Send, Pin, X, Smile } from 'lucide-react';
+import { Send, Pin, X, Smile, Reply } from 'lucide-react';
 
 const QUICK_EMOJIS = ['👍', '🔥', '😂', '❤️', '👏', '🎉', '🤔', '💯', '✅', '🙏'];
 
@@ -32,14 +32,22 @@ function avatarColour(phone) {
 }
 
 // Single chat message bubble
-const ChatMessage = memo(function ChatMessage({ msg, isOwn, isPrivileged, onPin }) {
+const ChatMessage = memo(function ChatMessage({ msg, isOwn, isPrivileged, onPin, onReply, onJumpToMessage, isHighlighted }) {
   const [hover, setHover] = useState(false);
   
   return (
     <div 
-      style={{ ...styles.msgRow, justifyContent: isOwn ? 'flex-end' : 'flex-start' }}
+      id={`msg-${msg.id}`}
+      style={{
+        ...styles.msgRow,
+        justifyContent: isOwn ? 'flex-end' : 'flex-start',
+        background: isHighlighted ? 'rgba(139,92,246,0.16)' : 'transparent',
+        borderRadius: '10px',
+        transition: 'background 0.4s ease',
+      }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onDoubleClick={() => onReply?.(msg)}
     >
       {!isOwn && (
         <span
@@ -61,31 +69,66 @@ const ChatMessage = memo(function ChatMessage({ msg, isOwn, isPrivileged, onPin 
             : '1rem 1rem 1rem 0.2rem',
           alignSelf: isOwn ? 'flex-end' : 'flex-start',
         }}>
+          {msg.replyTo && (
+            <button
+              type="button"
+              onClick={() => onJumpToMessage?.(msg.replyTo.id)}
+              style={{
+                ...styles.quotedBox,
+                background: isOwn ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.06)',
+                borderLeftColor: isOwn ? 'rgba(255,255,255,0.75)' : avatarColour(msg.replyTo.senderPhone || ''),
+              }}
+              title="Jump to original message"
+            >
+              <span style={{
+                ...styles.quotedSender,
+                color: isOwn ? '#fff' : avatarColour(msg.replyTo.senderPhone || ''),
+              }}>
+                {msg.replyTo.senderName}
+              </span>
+              <span style={{
+                ...styles.quotedText,
+                color: isOwn ? 'rgba(255,255,255,0.82)' : 'var(--text-muted)',
+              }}>
+                {msg.replyTo.text}
+              </span>
+            </button>
+          )}
           <span style={styles.msgText}>{msg.text}</span>
           <span style={{ ...styles.msgTime, color: isOwn ? 'rgba(255,255,255,0.6)' : 'var(--text-muted)' }}>
             {formatTime(msg.createdAt)}
           </span>
         </div>
-        {/* Pin button for admin */}
-        {isPrivileged && hover && (
-          <button 
-            onClick={() => onPin(msg)}
-            style={{
-              position: 'absolute',
-              top: isOwn ? 0 : 20,
-              [isOwn ? 'left' : 'right']: -30,
-              background: 'var(--surface-light)',
-              border: 'none',
-              borderRadius: '50%',
-              width: 24, height: 24,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'pointer',
-              color: 'var(--text-muted)'
-            }}
-            title="Pin Message"
-          >
-            <Pin size={12} />
-          </button>
+        {/* Action buttons (Reply + Pin) */}
+        {hover && (
+          <div style={{
+            position: 'absolute',
+            top: isOwn ? 0 : 20,
+            [isOwn ? 'left' : 'right']: isPrivileged ? -56 : -30,
+            display: 'flex',
+            gap: 4,
+          }}>
+            <button
+              type="button"
+              onClick={() => onReply?.(msg)}
+              style={styles.msgActionBtn}
+              title="Reply to message"
+              aria-label="Reply to message"
+            >
+              <Reply size={12} />
+            </button>
+            {isPrivileged && (
+              <button 
+                type="button"
+                onClick={() => onPin(msg)}
+                style={styles.msgActionBtn}
+                title="Pin Message"
+                aria-label="Pin Message"
+              >
+                <Pin size={12} />
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -108,6 +151,8 @@ const ChatMessage = memo(function ChatMessage({ msg, isOwn, isPrivileged, onPin 
 const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUserPhone, disabled, pinnedMessage, onPin, onUnpin, isPrivileged, members = [], onTypingChange }) {
   const [text, setText]         = useState('');
   const [showEmojis, setShowEmojis] = useState(false);
+  const [replyingTo, setReplyingTo] = useState(null);
+  const [highlightedId, setHighlightedId] = useState(null);
   const [isFocused, setIsFocused] = useState(false);
   const [now, setNow]           = useState(() => Date.now());
   const bottomRef               = useRef(null);
@@ -156,8 +201,9 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
   const submit = useCallback(() => {
     const trimmed = text.trim();
     if (!trimmed || sending || disabled) return;
-    onSend(trimmed);
+    onSend(trimmed, replyingTo);
     setText('');
+    setReplyingTo(null);
     setShowEmojis(false);
     // Force-scroll after sending own message
     setAutoScroll(true);
@@ -165,7 +211,22 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
       inputRef.current?.focus();
     }, 50);
-  }, [text, sending, disabled, onSend]);
+  }, [text, sending, disabled, onSend, replyingTo]);
+
+  const handleSelectReply = useCallback((msg) => {
+    setReplyingTo(msg);
+    setTimeout(() => inputRef.current?.focus(), 20);
+  }, []);
+
+  const handleJumpToMessage = useCallback((msgId) => {
+    if (!msgId) return;
+    const el = document.getElementById(`msg-${msgId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedId(msgId);
+      setTimeout(() => setHighlightedId(prev => (prev === msgId ? null : prev)), 1400);
+    }
+  }, []);
 
   const appendEmoji = useCallback((emoji) => {
     if (disabled) return;
@@ -177,6 +238,8 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       submit();
+    } else if (e.key === 'Escape' && replyingTo) {
+      setReplyingTo(null);
     }
   }
 
@@ -231,6 +294,9 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
               isOwn={msg.senderPhone === currentUserPhone}
               isPrivileged={isPrivileged}
               onPin={onPin}
+              onReply={handleSelectReply}
+              onJumpToMessage={handleJumpToMessage}
+              isHighlighted={highlightedId === msg.id}
             />
           ))
         )}
@@ -285,6 +351,32 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
               })()}
             </span>
           </div>
+        </div>
+      )}
+
+      {/* WhatsApp-style reply preview bar */}
+      {replyingTo && (
+        <div style={styles.replyPreviewBar}>
+          <div style={{
+            ...styles.replyPreviewInner,
+            borderLeftColor: avatarColour(replyingTo.senderPhone || ''),
+          }}>
+            <span style={{
+              ...styles.replyPreviewSender,
+              color: avatarColour(replyingTo.senderPhone || ''),
+            }}>
+              Replying to {replyingTo.senderName}
+            </span>
+            <span style={styles.replyPreviewText}>{replyingTo.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReplyingTo(null)}
+            style={styles.replyCloseBtn}
+            aria-label="Cancel reply"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
 
@@ -435,6 +527,83 @@ const styles = {
     cursor: 'pointer',
     zIndex: 10,
     boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
+  },
+  msgActionBtn: {
+    background: 'var(--surface-light, rgba(255,255,255,0.1))',
+    border: 'none',
+    borderRadius: '50%',
+    width: 24,
+    height: 24,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    color: 'var(--text-muted)',
+  },
+  quotedBox: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: '0.1rem',
+    border: 'none',
+    borderLeft: '3px solid var(--primary)',
+    borderRadius: '6px',
+    padding: '0.3rem 0.5rem',
+    marginBottom: '0.25rem',
+    cursor: 'pointer',
+    textAlign: 'left',
+    width: '100%',
+    fontFamily: 'inherit',
+  },
+  quotedSender: {
+    fontSize: '0.7rem',
+    fontWeight: 700,
+  },
+  quotedText: {
+    fontSize: '0.76rem',
+    display: '-webkit-box',
+    WebkitLineClamp: 2,
+    WebkitBoxOrient: 'vertical',
+    overflow: 'hidden',
+    wordBreak: 'break-word',
+  },
+  replyPreviewBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '0.5rem',
+    padding: '0.45rem 0.65rem',
+    borderTop: '1px solid var(--border)',
+    background: 'var(--surface-hover)',
+  },
+  replyPreviewInner: {
+    flex: 1,
+    minWidth: 0,
+    borderLeft: '3px solid var(--primary)',
+    paddingLeft: '0.55rem',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.1rem',
+  },
+  replyPreviewSender: {
+    fontSize: '0.72rem',
+    fontWeight: 700,
+  },
+  replyPreviewText: {
+    fontSize: '0.78rem',
+    color: 'var(--text-muted)',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  replyCloseBtn: {
+    background: 'none',
+    border: 'none',
+    color: 'var(--text-muted)',
+    cursor: 'pointer',
+    padding: '0.2rem',
+    display: 'flex',
+    alignItems: 'center',
   },
   typingBar: {
     display: 'flex',

@@ -449,17 +449,26 @@ const MAX_MESSAGES = 200; // only subscribe to latest 200 messages
  * @param {{ phone: string, name: string }} user
  * @param {string} text
  */
-export async function sendMessage(roomId, user, text) {
+export async function sendMessage(roomId, user, text, replyTo = null) {
   const trimmed = text.trim();
   if (!trimmed) return;
-  await addDoc(collection(db, ROOMS_COL, roomId, MESSAGES_COL), {
+  const payload = {
     senderPhone: user.phone,
     senderName: user.name,
     text: trimmed,
     createdAt: Date.now(),
     // serverTimestamp for future ordering stability
     ts: serverTimestamp(),
-  });
+  };
+  if (replyTo && replyTo.id) {
+    payload.replyTo = {
+      id: replyTo.id,
+      senderName: replyTo.senderName || 'User',
+      senderPhone: replyTo.senderPhone || '',
+      text: String(replyTo.text || '').slice(0, 180),
+    };
+  }
+  await addDoc(collection(db, ROOMS_COL, roomId, MESSAGES_COL), payload);
 }
 
 /**
