@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { updateQuizState, answerQuizQuestion, submitQuizScore, subscribeToQuizAnswers, subscribeToQuizScores } from '../services/studyRoomService';
+import { enrollUserInJsonQuiz, recordUserJsonQuizAnswer } from '../services/jsonQuizArchiveService';
 
 /**
  * useLiveQuiz
@@ -36,6 +37,13 @@ export function useLiveQuiz(roomId, room, currentUser, onlineMembers) {
   const [answers, setAnswers] = useState([]);
   const [scores, setScores] = useState([]);
   const [timeRemaining, setTimeRemaining] = useState(0);
+
+  // Auto-enroll user in JSON quiz archive so all questions (even if joined mid-quiz) are saved for them
+  const isCustomJson = Boolean(quizState?.isCustomJson);
+  useEffect(() => {
+    if (!roomId || !isCustomJson || !quizId || !currentUser?.phone) return;
+    enrollUserInJsonQuiz(currentUser.phone, roomId, quizState).catch(() => {});
+  }, [roomId, isCustomJson, quizId, currentUser?.phone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Listen for answers
   const hasQuiz = Boolean(quizState);
@@ -139,10 +147,13 @@ export function useLiveQuiz(roomId, room, currentUser, onlineMembers) {
     if (!roomId || !currentUser || !quizState?.quizId) return;
     try {
       await answerQuizQuestion(roomId, quizState.quizId, qIndex, currentUser.phone, optionIndex, quizState.quizMode);
+      if (quizState.isCustomJson) {
+        recordUserJsonQuizAnswer(currentUser.phone, quizState.quizId, qIndex, optionIndex).catch(() => {});
+      }
     } catch (e) {
       console.log('Answer rejected:', e.message);
     }
-  }, [roomId, currentUser, quizState?.quizId, quizState?.quizMode]);
+  }, [roomId, currentUser, quizState?.quizId, quizState?.quizMode, quizState?.isCustomJson]);
 
   const nextQuestion = useCallback(async () => {
     if (!roomId || !isActingAdmin || !quizState) return;

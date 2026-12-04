@@ -21,6 +21,7 @@ import {
   arrayUnion, arrayRemove,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { saveJsonQuizToArchive } from './jsonQuizArchiveService';
 
 const ROOMS_COL = 'studyRooms';
 const MESSAGES_COL = 'messages';
@@ -261,6 +262,10 @@ export async function startQuiz(roomId, quizState) {
   }
 
   await updateDoc(roomRef, updates);
+
+  if (quizState.isCustomJson) {
+    saveJsonQuizToArchive(roomId, quizState).catch(err => console.error('Failed to archive JSON quiz:', err));
+  }
 }
 
 /**

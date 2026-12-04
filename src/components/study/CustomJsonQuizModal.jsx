@@ -1,8 +1,10 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useMemo, useEffect } from 'react';
 import {
   X, Play, Users, Clock, Shield, AlertCircle,
   Copy, Check, Upload, FileJson, Sparkles, CheckCircle2,
+  Layers, BookOpen, Hash,
 } from 'lucide-react';
+import { syllabusData } from '../../data/syllabusData';
 
 const JSON_TEMPLATE = {
   title: 'Quadratic Equations & Arithmetic Practice',
@@ -275,8 +277,9 @@ function parseAndValidateQuizJson(rawText) {
 
 export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, currentCoHosts }) {
   const [jsonInput, setJsonInput] = useState('');
-  const [customTitle, setCustomTitle] = useState('');
-  const [customSubject, setCustomSubject] = useState('');
+  const [selectedSection, setSelectedSection] = useState('');
+  const [selectedSubject, setSelectedSubject] = useState('');
+  const [selectedChapter, setSelectedChapter] = useState('');
   const [timePerQuestion, setTimePerQuestion] = useState(30);
   const [quizMode, setQuizMode] = useState('all');
   const [selectedCoHosts, setSelectedCoHosts] = useState(currentCoHosts || []);
@@ -286,6 +289,19 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
   const [submitting, setSubmitting] = useState(false);
 
   const fileInputRef = useRef(null);
+
+  const subjectOptions = useMemo(() => {
+    if (!selectedSection) return [];
+    return syllabusData.find(s => s.sectionId === selectedSection)?.subjects || [];
+  }, [selectedSection]);
+
+  const chapterOptions = useMemo(() => {
+    if (!selectedSubject) return [];
+    return subjectOptions.find(s => s.subjectId === selectedSubject)?.chapters || [];
+  }, [subjectOptions, selectedSubject]);
+
+  useEffect(() => { setSelectedSubject(''); setSelectedChapter(''); }, [selectedSection]);
+  useEffect(() => { setSelectedChapter(''); }, [selectedSubject]);
 
   const { error: parseError, parsed } = parseAndValidateQuizJson(jsonInput);
 
@@ -320,19 +336,31 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
     e.preventDefault();
     setSubmitError('');
 
+    if (!selectedSection || !selectedSubject || !selectedChapter) {
+      setSubmitError('Please select Section, Subject, and Chapter before starting.');
+      return;
+    }
+
     if (!parsed || parseError) {
       setSubmitError(parseError || 'Please paste or upload a valid JSON question set first.');
       return;
     }
+
+    const secObj = syllabusData.find(s => s.sectionId === selectedSection);
+    const subObj = subjectOptions.find(s => s.subjectId === selectedSubject);
+    const chObj = chapterOptions.find(c => c.chapterId === selectedChapter);
 
     setSubmitting(true);
     try {
       await onStart({
         quizId: Date.now().toString(),
         testId: null,
-        chapterId: 'custom-json',
-        chapterTitle: customTitle.trim() || parsed.title,
-        subject: customSubject.trim() || parsed.subject,
+        sectionId: selectedSection,
+        sectionName: secObj?.sectionName || selectedSection,
+        subjectId: selectedSubject,
+        subject: subObj?.subjectName || parsed.subject,
+        chapterId: selectedChapter,
+        chapterTitle: chObj?.chapterName || parsed.title,
         difficulty: parsed.difficulty,
         questions: parsed.questions,
         quizMode,
@@ -342,6 +370,7 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
         questionStartedAt: null,
         coHostPhones: selectedCoHosts,
         isCustomJson: true,
+        createdAt: Date.now(),
       });
     } catch (err) {
       setSubmitError(err?.message || 'Failed to launch quiz.');
@@ -456,27 +485,62 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
             )}
           </div>
 
-          {/* Optional Title & Subject Overrides */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
+          {/* Mandatory Section, Subject & Chapter */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem' }}>
             <div style={styles.field}>
-              <label style={styles.label}>Quiz Title (optional)</label>
-              <input
-                type="text"
-                style={styles.input}
-                placeholder={parsed?.title || 'Custom JSON Quiz'}
-                value={customTitle}
-                onChange={e => setCustomTitle(e.target.value)}
-              />
+              <label style={styles.label}>
+                <Layers size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                Section *
+              </label>
+              <select
+                style={styles.select}
+                value={selectedSection}
+                onChange={e => { setSelectedSection(e.target.value); setSubmitError(''); }}
+                required
+              >
+                <option value="">-- Section --</option>
+                {syllabusData.map(s => (
+                  <option key={s.sectionId} value={s.sectionId}>{s.sectionName}</option>
+                ))}
+              </select>
             </div>
+
             <div style={styles.field}>
-              <label style={styles.label}>Subject (optional)</label>
-              <input
-                type="text"
-                style={styles.input}
-                placeholder={parsed?.subject || 'Custom'}
-                value={customSubject}
-                onChange={e => setCustomSubject(e.target.value)}
-              />
+              <label style={styles.label}>
+                <BookOpen size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                Subject *
+              </label>
+              <select
+                style={styles.select}
+                value={selectedSubject}
+                onChange={e => { setSelectedSubject(e.target.value); setSubmitError(''); }}
+                disabled={!selectedSection}
+                required
+              >
+                <option value="">-- Subject --</option>
+                {subjectOptions.map(s => (
+                  <option key={s.subjectId} value={s.subjectId}>{s.subjectName}</option>
+                ))}
+              </select>
+            </div>
+
+            <div style={styles.field}>
+              <label style={styles.label}>
+                <Hash size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                Chapter *
+              </label>
+              <select
+                style={styles.select}
+                value={selectedChapter}
+                onChange={e => { setSelectedChapter(e.target.value); setSubmitError(''); }}
+                disabled={!selectedSubject}
+                required
+              >
+                <option value="">-- Chapter --</option>
+                {chapterOptions.map(c => (
+                  <option key={c.chapterId} value={c.chapterId}>{c.chapterName}</option>
+                ))}
+              </select>
             </div>
           </div>
 

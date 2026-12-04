@@ -36,6 +36,7 @@ const RecordAdminPage = lazy(() => import('./pages/RecordAdminPage'));
 const RecordTeacherPage = lazy(() => import('./pages/RecordTeacherPage'));
 const StudyTogetherPage = lazy(() => import('./pages/StudyTogetherPage'));
 const StudyRoomPage = lazy(() => import('./pages/StudyRoomPage'));
+const JsonQuizArchivePage = lazy(() => import('./pages/JsonQuizArchivePage'));
 const DynamicPage = lazy(() => import('./pages/DynamicPage'));
 const StarBatchPage = lazy(() => import('./pages/StarBatchPage'));
 const StarBatchSyllabusPage = lazy(() => import('./pages/StarBatchSyllabusPage'));
@@ -134,6 +135,7 @@ function AppInner() {
             <Routes>
               <Route path="/" element={<StudentDashboard />} />
               <Route path="/homework" element={<Homework />} />
+              <Route path="/quiz-archive" element={<JsonQuizArchivePage />} />
               <Route path="/holidays" element={<HolidayHomework />} />
               <Route path="/calendar" element={<SchoolCalendar />} />
               <Route path="/profile" element={<ProfilePage />} />

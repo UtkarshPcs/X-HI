@@ -66,8 +66,8 @@ export default function Navbar() {
           <Home size={20} /><span>Dashboard</span>
         </NavLink>
         {currentUser?.role !== ROLES.TEACHER && (
-          <NavLink to="/homework" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-            <BookOpen size={20} /><span>Homework</span>
+          <NavLink to="/quiz-archive" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+            <BookOpen size={20} /><span>Quiz Bank</span>
           </NavLink>
         )}
         {currentUser?.role !== ROLES.TEACHER && (
