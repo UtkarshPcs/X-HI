@@ -38,6 +38,9 @@ export function useLiveQuiz(roomId, room, currentUser, onlineMembers) {
   const [scores, setScores] = useState([]);
   const [timeRemaining, setTimeRemaining] = useState(0);
 
+  const hasQuiz = Boolean(quizState);
+  const quizId = quizState?.quizId;
+
   // Auto-enroll user in JSON quiz archive so all questions (even if joined mid-quiz) are saved for them
   const isCustomJson = Boolean(quizState?.isCustomJson);
   useEffect(() => {
@@ -46,8 +49,6 @@ export function useLiveQuiz(roomId, room, currentUser, onlineMembers) {
   }, [roomId, isCustomJson, quizId, currentUser?.phone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Listen for answers
-  const hasQuiz = Boolean(quizState);
-  const quizId = quizState?.quizId;
   useEffect(() => {
     if (!roomId || !hasQuiz || !quizId) return;
     setAnswers([]); // clear stale answers from previous quiz
