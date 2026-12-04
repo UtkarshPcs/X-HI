@@ -5,44 +5,130 @@ import {
 } from 'lucide-react';
 
 const JSON_TEMPLATE = {
-  title: 'Quadratic Equations Practice',
+  title: 'Quadratic Equations & Arithmetic Practice',
   subject: 'Maths',
   difficulty: 'Medium',
   questions: [
     {
+      type: 'mcq',
       text: 'If the roots of $x^2 - 5x + k = 0$ are equal, what is the value of $k$?',
       options: ['25/4', '5/2', '25', '4/25'],
       correctOptionIndex: 0,
+      time: 45,
       topic: 'Nature of Roots',
       difficulty: 'Medium',
     },
     {
-      text: 'Which of the following is a quadratic equation?',
-      options: [
-        '$x + 1/x = 2$',
-        '$x^3 - x = 0$',
-        '$2x + 3 = 7$',
-        '$\\sqrt{x} + 2 = 0$',
-      ],
-      correctOptionIndex: 0,
-      topic: 'Standard Form',
-      difficulty: 'Easy',
+      type: 'numeric',
+      text: 'Find the discriminant of $x^2 - 11x + 5.5 = 0$? (Enter a number)',
+      correctAnswer: 99,
+      time: 120,
+      topic: 'Discriminant',
+      difficulty: 'Medium',
     },
   ],
 };
 
 const JSON_TEMPLATE_STR = JSON.stringify(JSON_TEMPLATE, null, 2);
 
-const AI_PROMPT_TEMPLATE = `Generate a set of 10 multiple-choice questions on [TOPIC / CHAPTER] for [CLASS / EXAM].
-Return ONLY valid JSON matching this exact structure (no markdown fences or extra commentary):
+const AI_PROMPT_TEMPLATE = `Generate a set of 10 questions on [TOPIC / CHAPTER] for [CLASS / EXAM].
+Return ONLY valid JSON (no markdown code fences, no extra text) matching this exact structure:
 
 ${JSON_TEMPLATE_STR}
 
-Rules:
-- "text": question text (use $...$ for inline LaTeX math if needed).
-- "options": array of exactly 4 string options.
-- "correctOptionIndex": 0-based integer (0, 1, 2, or 3) pointing to the right option.
-- "difficulty": "Easy", "Medium", "Hard", or "Super Hard".`;
+Field-by-Field Explanation:
+- "title" (string, optional): Title of the quiz shown on the lobby/start card.
+- "subject" (string, optional): Subject name (e.g., "Maths", "Science", "Physics").
+- "difficulty" (string, optional): Overall difficulty ("Easy", "Medium", "Hard", or "Mixed").
+- "questions" (array, REQUIRED): List of question objects.
+  Inside each question object:
+  - "type" (string, optional, default "mcq"): Either "mcq" (4 options) or "numeric" (number-only subjective answer).
+  - "text" (string, REQUIRED): The question text. Use $...$ for inline LaTeX math if needed.
+  - "time" (number, optional, default 30): Fixed time limit in SECONDS for this specific question (5 to 3600, e.g., 30, 60, 120, or 600 for long problems).
+  - "topic" (string, optional): Sub-topic name.
+  - "difficulty" (string, optional): "Easy", "Medium", "Hard", or "Super Hard".
+
+  If "type" is "mcq":
+  - "options" (array of strings, REQUIRED): Exactly 4 non-empty option strings.
+  - "correctOptionIndex" (integer, REQUIRED): 0-based index (0, 1, 2, or 3) of the correct option.
+
+  If "type" is "numeric":
+  - "correctAnswer" (number, REQUIRED): The exact numeric answer (e.g., 99, -4, 3.5). Numbers only — no units or text.`;
+
+function getLineColFromOffset(text, offset) {
+  const safeOffset = Math.max(0, Math.min(offset, text.length));
+  const slice = text.slice(0, safeOffset);
+  const lines = slice.split('\n');
+  return { line: lines.length, col: lines[lines.length - 1].length + 1 };
+}
+
+function findQuestionFieldLine(text, questionIndex, fieldName) {
+  // Locate the start of the questions array (either root `[` or `"questions": [`)
+  let searchStart = 0;
+  const qPropMatch = text.match(/"questions"\s*:\s*\[/);
+  if (qPropMatch && qPropMatch.index !== undefined) {
+    searchStart = qPropMatch.index + qPropMatch[0].length - 1;
+  } else {
+    const firstBracket = text.indexOf('[');
+    if (firstBracket !== -1) searchStart = firstBracket;
+  }
+
+  // Walk character-by-character to find the i-th top-level object inside the array
+  let inString = false;
+  let escape = false;
+  let braceDepth = 0;
+  let currentIdx = -1;
+  let objStart = -1;
+  let objEnd = text.length;
+
+  for (let i = searchStart; i < text.length; i++) {
+    const ch = text[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === '\\' && inString) {
+      escape = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+
+    if (ch === '{') {
+      if (braceDepth === 0) {
+        currentIdx++;
+        if (currentIdx === questionIndex) objStart = i;
+      }
+      braceDepth++;
+    } else if (ch === '}') {
+      braceDepth--;
+      if (braceDepth === 0 && currentIdx === questionIndex) {
+        objEnd = i + 1;
+        break;
+      }
+    }
+  }
+
+  if (objStart === -1) return null;
+
+  if (fieldName) {
+    const objSlice = text.slice(objStart, objEnd);
+    const fieldMatch = objSlice.match(new RegExp(`"${fieldName}"\\s*:`));
+    if (fieldMatch && fieldMatch.index !== undefined) {
+      return getLineColFromOffset(text, objStart + fieldMatch.index).line;
+    }
+  }
+  return getLineColFromOffset(text, objStart).line;
+}
+
+function formatLineError(text, questionIndex, fieldName, reason) {
+  const line = findQuestionFieldLine(text, questionIndex, fieldName);
+  const linePrefix = line ? `Line ${line} ` : '';
+  return `${linePrefix}(Question #${questionIndex + 1}): ${reason}`;
+}
 
 function parseAndValidateQuizJson(rawText) {
   const trimmed = rawText.trim();
@@ -58,13 +144,18 @@ function parseAndValidateQuizJson(rawText) {
   try {
     data = JSON.parse(cleaned);
   } catch (err) {
+    const posMatch = err.message.match(/position\s+(\d+)/i);
+    if (posMatch) {
+      const { line, col } = getLineColFromOffset(cleaned, Number(posMatch[1]));
+      return { error: `Line ${line}, Col ${col}: Invalid JSON syntax — ${err.message}`, parsed: null };
+    }
     return { error: `Invalid JSON syntax: ${err.message}`, parsed: null };
   }
 
   const rawQuestions = Array.isArray(data) ? data : data?.questions;
   if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
     return {
-      error: 'JSON must be an array of questions or an object with a non-empty "questions" array.',
+      error: 'Line 1: JSON must be an array of questions or an object with a non-empty "questions" array.',
       parsed: null,
     };
   }
@@ -72,8 +163,16 @@ function parseAndValidateQuizJson(rawText) {
   const normalizedQuestions = [];
   for (let i = 0; i < rawQuestions.length; i++) {
     const q = rawQuestions[i];
-    if (!q || typeof q !== 'object') {
-      return { error: `Question #${i + 1} must be an object.`, parsed: null };
+    if (!q || typeof q !== 'object' || Array.isArray(q)) {
+      return { error: formatLineError(cleaned, i, null, 'Each question must be a JSON object.'), parsed: null };
+    }
+
+    const qType = q.type === undefined ? 'mcq' : String(q.type).trim().toLowerCase();
+    if (qType !== 'mcq' && qType !== 'numeric') {
+      return {
+        error: formatLineError(cleaned, i, 'type', `Invalid "type" ("${q.type}"). Must be "mcq" or "numeric".`),
+        parsed: null,
+      };
     }
 
     const qText = typeof q.text === 'string' && q.text.trim()
@@ -83,34 +182,78 @@ function parseAndValidateQuizJson(rawText) {
         : null;
 
     if (!qText) {
-      return { error: `Question #${i + 1} is missing a non-empty "text" field.`, parsed: null };
-    }
-
-    if (!Array.isArray(q.options) || q.options.length < 2) {
-      return { error: `Question #${i + 1} must have an "options" array with at least 2 choices.`, parsed: null };
-    }
-
-    const cleanOptions = q.options.map(o => String(o ?? '').trim());
-    if (cleanOptions.some(o => !o)) {
-      return { error: `Question #${i + 1} contains an empty option.`, parsed: null };
-    }
-
-    const correctIdx = Number(q.correctOptionIndex);
-    if (!Number.isInteger(correctIdx) || correctIdx < 0 || correctIdx >= cleanOptions.length) {
       return {
-        error: `Question #${i + 1} has an invalid "correctOptionIndex" (${q.correctOptionIndex}). Must be 0 to ${cleanOptions.length - 1}.`,
+        error: formatLineError(cleaned, i, 'text', 'Missing or empty "text" field.'),
         parsed: null,
       };
     }
 
-    normalizedQuestions.push({
-      text: qText,
-      options: cleanOptions,
-      correctOptionIndex: correctIdx,
-      topic: typeof q.topic === 'string' ? q.topic.trim() : '',
-      difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
-      originalIndex: i,
-    });
+    let qTime = null;
+    if (q.time !== undefined && q.time !== null && q.time !== '') {
+      const parsedTime = Number(q.time);
+      if (!Number.isFinite(parsedTime) || parsedTime < 5 || parsedTime > 3600) {
+        return {
+          error: formatLineError(cleaned, i, 'time', `Invalid "time" (${q.time}). Must be a number of seconds between 5 and 3600.`),
+          parsed: null,
+        };
+      }
+      qTime = Math.round(parsedTime);
+    }
+
+    if (qType === 'numeric') {
+      const rawAns = q.correctAnswer;
+      const ansStr = rawAns === undefined || rawAns === null ? '' : String(rawAns).trim();
+      if (!ansStr || !/^-?\d+(\.\d+)?$/.test(ansStr)) {
+        return {
+          error: formatLineError(cleaned, i, 'correctAnswer', `Numeric question must have a valid number in "correctAnswer" (got "${rawAns}").`),
+          parsed: null,
+        };
+      }
+
+      normalizedQuestions.push({
+        type: 'numeric',
+        text: qText,
+        correctAnswer: Number(ansStr),
+        time: qTime,
+        topic: typeof q.topic === 'string' ? q.topic.trim() : '',
+        difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
+        originalIndex: i,
+      });
+    } else {
+      if (!Array.isArray(q.options) || q.options.length < 2) {
+        return {
+          error: formatLineError(cleaned, i, 'options', 'MCQ question must have an "options" array with at least 2 choices.'),
+          parsed: null,
+        };
+      }
+
+      const cleanOptions = q.options.map(o => (typeof o === 'string' || typeof o === 'number') ? String(o).trim() : '');
+      if (cleanOptions.some(o => !o)) {
+        return {
+          error: formatLineError(cleaned, i, 'options', 'All entries in "options" must be non-empty strings or numbers.'),
+          parsed: null,
+        };
+      }
+
+      const correctIdx = Number(q.correctOptionIndex);
+      if (!Number.isInteger(correctIdx) || correctIdx < 0 || correctIdx >= cleanOptions.length) {
+        return {
+          error: formatLineError(cleaned, i, 'correctOptionIndex', `Invalid "correctOptionIndex" (${q.correctOptionIndex}). Must be an integer from 0 to ${cleanOptions.length - 1}.`),
+          parsed: null,
+        };
+      }
+
+      normalizedQuestions.push({
+        type: 'mcq',
+        text: qText,
+        options: cleanOptions,
+        correctOptionIndex: correctIdx,
+        time: qTime,
+        topic: typeof q.topic === 'string' ? q.topic.trim() : '',
+        difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
+        originalIndex: i,
+      });
+    }
   }
 
   return {
@@ -305,7 +448,9 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
                 <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
                 <span>
                   Ready: <strong>{parsed.questions.length}</strong> question{parsed.questions.length === 1 ? '' : 's'} loaded
-                  {parsed.title ? ` (${parsed.title})` : ''}.
+                  {parsed.title ? ` (${parsed.title})` : ''} —{' '}
+                  {parsed.questions.filter(q => q.type === 'mcq').length} MCQ,{' '}
+                  {parsed.questions.filter(q => q.type === 'numeric').length} Numeric.
                 </span>
               </div>
             )}
@@ -340,7 +485,7 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
             <div style={styles.field}>
               <label style={styles.label}>
                 <Clock size={14} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-                Time Limit
+                Default Time Limit (if &quot;time&quot; omitted)
               </label>
               <select
                 style={styles.select}

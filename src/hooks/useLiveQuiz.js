@@ -59,6 +59,12 @@ export function useLiveQuiz(roomId, room, currentUser, onlineMembers) {
     return unsub;
   }, [roomId, hasQuiz, quizId]);
 
+  // Per-question time limit (falls back to quizState.timePerQuestion)
+  const currentQ = quizState?.questions?.[quizState?.currentQuestionIndex];
+  const currentTimeLimit = Number(currentQ?.time) > 0
+    ? Number(currentQ.time)
+    : (quizState?.timePerQuestion || 30);
+
   // Timer logic
   useEffect(() => {
     if (!quizState || quizState.status !== 'active' || !quizState.questionStartedAt) {
@@ -69,7 +75,7 @@ export function useLiveQuiz(roomId, room, currentUser, onlineMembers) {
     const interval = setInterval(() => {
       const started = quizState.questionStartedAt; // Timestamp in ms
       const elapsed = Math.floor((Date.now() - started) / 1000);
-      const remaining = Math.max(0, quizState.timePerQuestion - elapsed);
+      const remaining = Math.max(0, currentTimeLimit - elapsed);
       setTimeRemaining(remaining);
 
       // --- Decentralized Auto-Timer Fallback ---
@@ -93,7 +99,7 @@ export function useLiveQuiz(roomId, room, currentUser, onlineMembers) {
     }, 250);
 
     return () => clearInterval(interval);
-  }, [quizState, isActingAdmin, isDecentralizedFallback, roomId, room?.quizState?.status]);
+  }, [quizState, currentTimeLimit, isActingAdmin, isDecentralizedFallback, roomId, room?.quizState?.status]);
 
   // Fastest Finger First: auto-advance when someone clicks
   useEffect(() => {
@@ -117,17 +123,17 @@ export function useLiveQuiz(roomId, room, currentUser, onlineMembers) {
       if (currentAnswers.length >= requiredAnswers) {
         const started = quizState.questionStartedAt;
         const elapsed = Math.floor((Date.now() - started) / 1000);
-        const remaining = Math.max(0, quizState.timePerQuestion - elapsed);
+        const remaining = Math.max(0, currentTimeLimit - elapsed);
         
         if (remaining > 10) {
           if (isActingAdmin || isDecentralizedFallback) {
-            const newStartedAt = Date.now() - (quizState.timePerQuestion - 10) * 1000;
+            const newStartedAt = Date.now() - (currentTimeLimit - 10) * 1000;
             updateQuizState(roomId, { 'quizState.questionStartedAt': newStartedAt }).catch(() => {});
           }
         }
       }
     }
-  }, [answers, onlineMembers.length, quizState?.status, quizState?.quizMode, quizState?.currentQuestionIndex, quizState?.questionStartedAt, quizState?.timePerQuestion, isActingAdmin, isDecentralizedFallback, roomId]);
+  }, [answers, onlineMembers.length, quizState?.status, quizState?.quizMode, quizState?.currentQuestionIndex, quizState?.questionStartedAt, currentTimeLimit, isActingAdmin, isDecentralizedFallback, roomId]);
 
   const submitAnswer = useCallback(async (qIndex, optionIndex) => {
     if (!roomId || !currentUser || !quizState?.quizId) return;

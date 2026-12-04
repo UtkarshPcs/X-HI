@@ -456,6 +456,17 @@ export default function LiveQuizPlayer({
 }) {
   const { status, currentQuestionIndex, questions, quizMode } = quizState;
   const currentQuestion = questions[currentQuestionIndex];
+  const isNumericQuestion = currentQuestion?.type === 'numeric';
+  const currentTimeLimit = Number(currentQuestion?.time) > 0
+    ? Number(currentQuestion.time)
+    : (quizState.timePerQuestion || 30);
+
+  const formatTimer = (secs) => {
+    const s = Math.max(0, Math.floor(secs || 0));
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  };
 
   // Filter answers to only the CURRENT question
   const currentAnswers = answers.filter(a => {
@@ -475,6 +486,8 @@ export default function LiveQuizPlayer({
   // Optimistic local selection — shows instantly before Firestore confirms
   const [optimisticOption, setOptimisticOption] = useState(null);
   const [optimisticForQ, setOptimisticForQ] = useState(null);
+  const [numericInput, setNumericInput] = useState('');
+  const [numericError, setNumericError] = useState('');
 
   // Bookmark state
   const [bookmarking, setBookmarking] = useState(false);
@@ -490,8 +503,8 @@ export default function LiveQuizPlayer({
          
          generateQuizExplanation(
             currentQuestion.text, 
-            currentQuestion.options, 
-            currentQuestion.correctOptionIndex
+            isNumericQuestion ? [`Correct Answer: ${currentQuestion.correctAnswer}`] : currentQuestion.options, 
+            isNumericQuestion ? 0 : currentQuestion.correctOptionIndex
          ).then(explanation => {
             setExplanationCache(prev => ({ 
                ...prev, 
@@ -551,6 +564,8 @@ export default function LiveQuizPlayer({
     const qKey = `${quizState.quizId}_${currentQuestionIndex}`;
     if (qKey !== optimisticForQ) {
       setOptimisticOption(null);
+      setNumericInput('');
+      setNumericError('');
       setOptimisticForQ(qKey);
     }
   }, [currentQuestionIndex, quizState.quizId, optimisticForQ]);
@@ -572,8 +587,10 @@ export default function LiveQuizPlayer({
 
   useEffect(() => {
     if (status === 'revealing' && currentQuestionIndex !== scoreCalculatedForQ) {
-      if (effectiveSelectedOption !== null) {
-        const isCorrect = effectiveSelectedOption === currentQuestion.correctOptionIndex;
+      if (effectiveSelectedOption !== null && effectiveSelectedOption !== undefined) {
+        const isCorrect = isNumericQuestion
+          ? Number(String(effectiveSelectedOption).trim()) === Number(currentQuestion.correctAnswer)
+          : effectiveSelectedOption === currentQuestion.correctOptionIndex;
         const myData = scores.find(s => s.id === currentUser.phone) || { score: 0, correctCount: 0, wrongCount: 0, totalTime: 0, scoredIndices: [] };
         
         if (!myData.scoredIndices?.includes(currentQuestionIndex)) {
@@ -582,14 +599,14 @@ export default function LiveQuizPlayer({
             isCorrect ? myData.correctCount + 1 : myData.correctCount,
             !isCorrect ? myData.wrongCount + 1 : myData.wrongCount,
             isCorrect ? myData.score + 2 : myData.score - 1,
-            myData.totalTime + (quizState.timePerQuestion - timeRemaining),
+            myData.totalTime + Math.max(0, currentTimeLimit - timeRemaining),
             newScoredIndices
           );
         }
       }
       setScoreCalculatedForQ(currentQuestionIndex);
     }
-  }, [status, currentQuestionIndex, effectiveSelectedOption, currentQuestion, scores, currentUser, updateMyScore, scoreCalculatedForQ, quizState.timePerQuestion, timeRemaining]);
+  }, [status, currentQuestionIndex, effectiveSelectedOption, currentQuestion, isNumericQuestion, scores, currentUser, updateMyScore, scoreCalculatedForQ, currentTimeLimit, timeRemaining]);
 
   // Anti-cheating logic: Prevent screenshots by obscuring when tab loses focus, and block typical screenshot shortcuts
   const [isObscured, setIsObscured] = useState(false);
@@ -654,7 +671,7 @@ export default function LiveQuizPlayer({
           {quizMode === 'dynamic' && timeRemaining > 10 && status === 'active' ? (
              <span style={{ marginLeft: 4 }}>∞</span>
           ) : (
-            <span style={{ marginLeft: 4 }}>00:{timeRemaining < 10 ? `0${timeRemaining}` : timeRemaining}</span>
+            <span style={{ marginLeft: 4 }}>{formatTimer(timeRemaining)}</span>
           )}
         </div>
       </div>
@@ -717,7 +734,9 @@ export default function LiveQuizPlayer({
                   <Clock size={16} color="var(--primary)" />
                   <div style={styles.metaText}>
                     <span style={styles.metaLabel}>Time Limit</span>
-                    <span style={styles.metaValue}>{quizState.timePerQuestion}s / Q</span>
+                    <span style={styles.metaValue}>
+                      {currentTimeLimit}s {currentQuestion?.time ? '(This Q)' : '/ Q'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -764,61 +783,168 @@ export default function LiveQuizPlayer({
             </button>
           </div>
 
-          {/* Options */}
-          <div style={styles.optionsList}>
-            {currentQuestion.options.map((opt, idx) => {
-              const isSelectedByMe = effectiveSelectedOption === idx;
-              
-              let optStateClass = '';
-              let badgeText = '';
-
-              if (status === 'revealing') {
-                if (idx === currentQuestion.correctOptionIndex) optStateClass = 'correct';
-                else if (isSelectedByMe) optStateClass = 'wrong';
-                
-                if (quizMode === 'fastest' && fastestWinner?.optionIndex === idx) {
-                   badgeText = fastestWinner.winnerId === currentUser.phone ? 'You locked first!' : 'Someone locked first!';
-                }
-              } else {
-                if (quizMode === 'fastest' && fastestWinner) {
-                  if (fastestWinner.optionIndex === idx) {
-                    optStateClass = fastestWinner.winnerId === currentUser.phone ? 'locked_mine' : 'locked_other';
-                    badgeText = fastestWinner.winnerId === currentUser.phone ? 'You Locked!' : 'Locked!';
-                  }
-                } else if (isSelectedByMe) {
-                  optStateClass = 'selected';
-                }
-              }
-
-              const disabled = status === 'revealing' || (quizMode === 'fastest' && (fastestWinner || effectiveSelectedOption !== null));
-
-              return (
-                <div 
-                  key={idx} 
-                  style={{ ...styles.option, ...styles[optStateClass] }} 
-                  onClick={() => {
-                    if (disabled) return;
-                    const newOption = effectiveSelectedOption === idx ? null : idx;
-                    setOptimisticOption(newOption);
+          {/* Options OR Numeric Subjective Input */}
+          {isNumericQuestion ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              {status === 'active' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (effectiveSelectedOption !== null) return;
+                    const trimmed = numericInput.trim();
+                    if (!trimmed || !/^-?\d+(\.\d+)?$/.test(trimmed)) {
+                      setNumericError('Please enter a valid number only (e.g. 99, -4, 3.5).');
+                      return;
+                    }
+                    setNumericError('');
+                    const numVal = Number(trimmed);
+                    setOptimisticOption(numVal);
                     setOptimisticForQ(currentQuestionIndex);
-                    submitAnswer(currentQuestionIndex, newOption);
+                    submitAnswer(currentQuestionIndex, numVal);
                   }}
+                  style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}
                 >
-                  <div style={{ ...styles.optCircle, ...styles[`circle_${optStateClass}`] }}>
-                    {String.fromCharCode(65 + idx)}
-                  </div>
-                  <div className="markdown-body custom-md" style={{ flex: 1, margin: 0 }}>
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
-                      {formatMath(opt)}
-                    </ReactMarkdown>
-                  </div>
-                  {badgeText && <span style={styles.badge}>{badgeText}</span>}
-                  {status === 'revealing' && idx === currentQuestion.correctOptionIndex && <CheckCircle color="#10b981" size={20} />}
-                  {status === 'revealing' && isSelectedByMe && idx !== currentQuestion.correctOptionIndex && <XCircle color="#ef4444" size={20} />}
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Type your numeric answer (numbers only)…"
+                    value={effectiveSelectedOption !== null ? String(effectiveSelectedOption) : numericInput}
+                    disabled={effectiveSelectedOption !== null}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (/^[0-9.\-\s]*$/.test(val)) {
+                        setNumericInput(val);
+                        setNumericError('');
+                      } else {
+                        setNumericError('Only numbers are allowed (no letters or symbols).');
+                      }
+                    }}
+                    style={{
+                      flex: 1, minWidth: '180px', padding: '0.85rem 1rem',
+                      borderRadius: '10px', border: '1px solid rgba(255,255,255,0.18)',
+                      background: 'rgba(255,255,255,0.06)', color: '#fff',
+                      fontSize: '1.05rem', fontWeight: 600, outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="auth-btn primary"
+                    disabled={effectiveSelectedOption !== null}
+                    style={{ padding: '0.85rem 1.35rem', borderRadius: '10px', fontWeight: 700 }}
+                  >
+                    {effectiveSelectedOption !== null ? 'Locked ✓' : 'Submit Answer'}
+                  </button>
+                </form>
+              )}
+
+              {numericError && (
+                <div style={{ color: '#ef4444', fontSize: '0.84rem', fontWeight: 500 }}>
+                  {numericError}
                 </div>
-              );
-            })}
-          </div>
+              )}
+
+              {status === 'active' && effectiveSelectedOption !== null && (
+                <div style={{
+                  padding: '0.75rem 1rem', borderRadius: '10px',
+                  background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.3)',
+                  color: '#fbbf24', fontSize: '0.88rem', fontWeight: 600,
+                }}>
+                  Answer submitted ({effectiveSelectedOption}). Waiting for timer to end to reveal result…
+                </div>
+              )}
+
+              {status === 'revealing' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                  <div style={{
+                    padding: '0.9rem 1rem', borderRadius: '10px',
+                    background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.35)',
+                    color: '#10b981', fontSize: '0.98rem', fontWeight: 700,
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  }}>
+                    <span>Correct Answer: {currentQuestion.correctAnswer}</span>
+                    <CheckCircle color="#10b981" size={20} />
+                  </div>
+                  {effectiveSelectedOption !== null ? (
+                    (() => {
+                      const isNumCorrect = Number(String(effectiveSelectedOption).trim()) === Number(currentQuestion.correctAnswer);
+                      return (
+                        <div style={{
+                          padding: '0.8rem 1rem', borderRadius: '10px',
+                          background: isNumCorrect ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.1)',
+                          border: `1px solid ${isNumCorrect ? 'rgba(16,185,129,0.25)' : 'rgba(239,68,68,0.3)'}`,
+                          color: isNumCorrect ? '#34d399' : '#f87171',
+                          fontSize: '0.9rem', fontWeight: 600,
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        }}>
+                          <span>Your Answer: {effectiveSelectedOption} ({isNumCorrect ? 'Correct!' : 'Incorrect'})</span>
+                          {isNumCorrect ? <CheckCircle size={18} /> : <XCircle size={18} />}
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>
+                      You did not submit an answer for this question.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div style={styles.optionsList}>
+              {(currentQuestion.options || []).map((opt, idx) => {
+                const isSelectedByMe = effectiveSelectedOption === idx;
+                
+                let optStateClass = '';
+                let badgeText = '';
+
+                if (status === 'revealing') {
+                  if (idx === currentQuestion.correctOptionIndex) optStateClass = 'correct';
+                  else if (isSelectedByMe) optStateClass = 'wrong';
+                  
+                  if (quizMode === 'fastest' && fastestWinner?.optionIndex === idx) {
+                     badgeText = fastestWinner.winnerId === currentUser.phone ? 'You locked first!' : 'Someone locked first!';
+                  }
+                } else {
+                  if (quizMode === 'fastest' && fastestWinner) {
+                    if (fastestWinner.optionIndex === idx) {
+                      optStateClass = fastestWinner.winnerId === currentUser.phone ? 'locked_mine' : 'locked_other';
+                      badgeText = fastestWinner.winnerId === currentUser.phone ? 'You Locked!' : 'Locked!';
+                    }
+                  } else if (isSelectedByMe) {
+                    optStateClass = 'selected';
+                  }
+                }
+
+                const disabled = status === 'revealing' || (quizMode === 'fastest' && (fastestWinner || effectiveSelectedOption !== null));
+
+                return (
+                  <div 
+                    key={idx} 
+                    style={{ ...styles.option, ...styles[optStateClass] }} 
+                    onClick={() => {
+                      if (disabled) return;
+                      const newOption = effectiveSelectedOption === idx ? null : idx;
+                      setOptimisticOption(newOption);
+                      setOptimisticForQ(currentQuestionIndex);
+                      submitAnswer(currentQuestionIndex, newOption);
+                    }}
+                  >
+                    <div style={{ ...styles.optCircle, ...styles[`circle_${optStateClass}`] }}>
+                      {String.fromCharCode(65 + idx)}
+                    </div>
+                    <div className="markdown-body custom-md" style={{ flex: 1, margin: 0 }}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
+                        {formatMath(opt)}
+                      </ReactMarkdown>
+                    </div>
+                    {badgeText && <span style={styles.badge}>{badgeText}</span>}
+                    {status === 'revealing' && idx === currentQuestion.correctOptionIndex && <CheckCircle color="#10b981" size={20} />}
+                    {status === 'revealing' && isSelectedByMe && idx !== currentQuestion.correctOptionIndex && <XCircle color="#ef4444" size={20} />}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {/* Admin Replace Question Button */}
           {isActingAdmin && status === 'active' && Boolean(quizState.testId) && (
