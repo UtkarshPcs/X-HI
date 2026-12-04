@@ -298,6 +298,7 @@ export default function StudyRoomPage() {
   const [showQuizSetup, setShowQuizSetup] = useState(false);
   const [showJsonQuizSetup, setShowJsonQuizSetup] = useState(false);
   const [showRoomSettings, setShowRoomSettings] = useState(false);
+  const [questionTimerPopup, setQuestionTimerPopup] = useState(null); // { qNum: number } | null
 
   const canUploadJsonQuiz = Boolean(
     currentUser && (
@@ -340,6 +341,53 @@ export default function StudyRoomPage() {
     }
     prevModeRef.current = room?.mode;
   }, [room?.mode]);
+
+  // Alert mobile users who are on the Chat tab whenever a question timer starts (3s popup + vibrate + sound)
+  const prevQuestionStartedAtRef = useRef(room?.quizState?.questionStartedAt);
+  useEffect(() => {
+    const startedAt = room?.quizState?.questionStartedAt;
+    const status = room?.quizState?.status;
+    if (
+      room?.mode === 'quiz' &&
+      status === 'active' &&
+      startedAt &&
+      startedAt !== prevQuestionStartedAtRef.current
+    ) {
+      // Only alert if the user is NOT already on the Quiz view (i.e. on mobile Chat tab)
+      const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 768;
+      if (isMobileViewport && mobileQuizView !== 'quiz') {
+        if (navigator.vibrate) {
+          navigator.vibrate([200, 100, 200, 100, 300]);
+        }
+        try {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) {
+            const ctx = new AudioContext();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+            osc.frequency.setValueAtTime(880, ctx.currentTime + 0.12);
+            gain.gain.setValueAtTime(0.12, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.55);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.55);
+          }
+        } catch (e) {}
+
+        const qNum = (room?.quizState?.currentQuestionIndex ?? 0) + 1;
+        setQuestionTimerPopup({ qNum });
+        const timerId = setTimeout(() => {
+          setQuestionTimerPopup(null);
+        }, 3000);
+        prevQuestionStartedAtRef.current = startedAt;
+        return () => clearTimeout(timerId);
+      }
+    }
+    prevQuestionStartedAtRef.current = startedAt;
+  }, [room?.mode, room?.quizState?.status, room?.quizState?.questionStartedAt, room?.quizState?.currentQuestionIndex, mobileQuizView]);
 
   // Unread tracking — counts new messages when the user isn't looking at chat
   // Note: in video mode, chat is visible if not collapsed.
@@ -595,6 +643,46 @@ export default function StudyRoomPage() {
           reason={wasKicked ? 'kicked' : 'ended'}
           onLeave={handleLeave}
         />
+      )}
+
+      {questionTimerPopup && (
+        <div
+          role="alert"
+          onClick={() => {
+            setMobileQuizView('quiz');
+            setQuestionTimerPopup(null);
+          }}
+          style={{
+            position: 'fixed',
+            top: 72,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 1100,
+            background: 'linear-gradient(135deg, #7c3aed, #db2777)',
+            color: '#fff',
+            padding: '0.7rem 1.1rem',
+            borderRadius: 999,
+            boxShadow: '0 12px 30px rgba(0,0,0,0.45)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.6rem',
+            fontSize: '0.86rem',
+            fontWeight: 700,
+            cursor: 'pointer',
+            maxWidth: '92vw',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span>⚡ Q{questionTimerPopup.qNum} Timer Started!</span>
+          <span style={{
+            background: 'rgba(255,255,255,0.22)',
+            padding: '0.2rem 0.55rem',
+            borderRadius: 999,
+            fontSize: '0.75rem',
+          }}>
+            Go to Quiz →
+          </span>
+        </div>
       )}
 
       {showQuizSetup && isPrivileged && (
