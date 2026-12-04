@@ -6169,3 +6169,8 @@ body.study-room-active .nav-links {
 }
 
 /* ─── END AI Personalization Layer ────────────────────────────────────────── */
+
+@keyframes studyTypingBounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}

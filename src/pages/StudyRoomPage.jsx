@@ -31,7 +31,7 @@ import { useLiveQuiz } from '../hooks/useLiveQuiz';
 import LiveQuizPlayer from '../components/study/LiveQuizPlayer';
 import QuizSetupModal from '../components/study/QuizSetupModal';
 import CustomJsonQuizModal from '../components/study/CustomJsonQuizModal';
-import { startQuiz, pinMessage, unpinMessage } from '../services/studyRoomService';
+import { startQuiz, pinMessage, unpinMessage, setTypingStatus } from '../services/studyRoomService';
 
 // ── Mobile: Chat / Members sub-tab bar (used inside the chat panel) ─────────
 function MobileChatMembersTabs({ activeTab, onTabChange, memberCount, unread }) {
@@ -488,6 +488,8 @@ export default function StudyRoomPage() {
             onPin={(msg) => pinMessage(room.id, msg)}
             onUnpin={() => unpinMessage(room.id)}
             isPrivileged={isPrivileged}
+            members={members}
+            onTypingChange={(isTyping) => setTypingStatus(room.id, currentUser.phone, isTyping)}
           />
         )}
       </div>
@@ -686,6 +688,8 @@ export default function StudyRoomPage() {
               onPin={(msg) => pinMessage(room.id, msg)}
               onUnpin={() => unpinMessage(room.id)}
               isPrivileged={isPrivileged}
+              members={members}
+              onTypingChange={(isTyping) => setTypingStatus(room.id, currentUser.phone, isTyping)}
             />
           </div>
         </div>

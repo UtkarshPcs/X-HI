@@ -424,6 +424,21 @@ export function subscribeToPresence(roomId, callback) {
   });
 }
 
+/**
+ * Updates the current user's typing indicator in the room presence doc.
+ * @param {string} roomId
+ * @param {string} userPhone
+ * @param {boolean} isTyping
+ */
+export function setTypingStatus(roomId, userPhone, isTyping) {
+  if (!roomId || !userPhone) return Promise.resolve();
+  const ref = doc(db, ROOMS_COL, roomId, PRESENCE_COL, userPhone);
+  return setDoc(ref, {
+    isTyping: Boolean(isTyping),
+    typingAt: isTyping ? Date.now() : 0,
+  }, { merge: true }).catch(() => {});
+}
+
 // ── Chat ────────────────────────────────────────────────────────────────────
 
 const MAX_MESSAGES = 200; // only subscribe to latest 200 messages

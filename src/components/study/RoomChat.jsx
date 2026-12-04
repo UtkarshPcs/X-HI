@@ -105,13 +105,39 @@ const ChatMessage = memo(function ChatMessage({ msg, isOwn, isPrivileged, onPin 
  *   isPrivileged?: boolean
  * }} props
  */
-const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUserPhone, disabled, pinnedMessage, onPin, onUnpin, isPrivileged }) {
+const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUserPhone, disabled, pinnedMessage, onPin, onUnpin, isPrivileged, members = [], onTypingChange }) {
   const [text, setText]         = useState('');
   const [showEmojis, setShowEmojis] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+  const [now, setNow]           = useState(() => Date.now());
   const bottomRef               = useRef(null);
   const chatBodyRef             = useRef(null);
   const inputRef                = useRef(null);
   const [autoScroll, setAutoScroll] = useState(true);
+
+  // Refresh typing heartbeat every 4s while cursor is in the input box
+  useEffect(() => {
+    if (!isFocused || disabled || !onTypingChange) return;
+    onTypingChange(true);
+    const id = setInterval(() => onTypingChange(true), 4000);
+    return () => {
+      clearInterval(id);
+      onTypingChange(false);
+    };
+  }, [isFocused, disabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tick every 2s while anyone is marked typing so stale indicators expire after 10s
+  const hasAnyTypingFlag = members.some(m => m.phone !== currentUserPhone && m.isTyping);
+  useEffect(() => {
+    if (!hasAnyTypingFlag) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 2000);
+    return () => clearInterval(id);
+  }, [hasAnyTypingFlag]);
+
+  const typingMembers = members.filter(
+    m => m.phone !== currentUserPhone && m.isTyping && (now - (m.typingAt || 0)) < 10_000
+  );
 
   // Auto-scroll when messages arrive, but only if user hasn't scrolled up
   useEffect(() => {
@@ -225,6 +251,43 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
         </button>
       )}
 
+      {/* WhatsApp-style typing indicator */}
+      {typingMembers.length > 0 && (
+        <div style={styles.typingBar} aria-live="polite">
+          <div style={styles.typingAvatars}>
+            {typingMembers.slice(0, 4).map((m, idx) => (
+              <span
+                key={m.phone}
+                title={m.name}
+                style={{
+                  ...styles.typingAvatar,
+                  background: avatarColour(m.phone || ''),
+                  marginLeft: idx === 0 ? 0 : -6,
+                  zIndex: 10 - idx,
+                }}
+              >
+                {getInitials(m.name)}
+              </span>
+            ))}
+          </div>
+          <div style={styles.typingBubble}>
+            <span style={styles.typingDots}>
+              <span style={{ ...styles.typingDot, animationDelay: '0s' }} />
+              <span style={{ ...styles.typingDot, animationDelay: '0.18s' }} />
+              <span style={{ ...styles.typingDot, animationDelay: '0.36s' }} />
+            </span>
+            <span style={styles.typingText}>
+              {(() => {
+                const firstNames = typingMembers.map(m => (m.name || 'Someone').trim().split(' ')[0]);
+                if (firstNames.length === 1) return `${firstNames[0]} is typing`;
+                if (firstNames.length === 2) return `${firstNames[0]} & ${firstNames[1]} are typing`;
+                return `${firstNames[0]}, ${firstNames[1]} +${firstNames.length - 2} are typing`;
+              })()}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Quick emoji picker */}
       {showEmojis && !disabled && (
         <div style={styles.emojiBar} role="toolbar" aria-label="Quick emojis">
@@ -264,6 +327,8 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
           style={styles.input}
           value={text}
           onChange={e => setText(e.target.value)}
+          onFocus={() => setIsFocused(true)}
+          onBlur={() => setIsFocused(false)}
           onKeyDown={handleKeyDown}
           placeholder={disabled ? 'Chat disabled' : 'Type a message…'}
           disabled={disabled}
@@ -370,6 +435,59 @@ const styles = {
     cursor: 'pointer',
     zIndex: 10,
     boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
+  },
+  typingBar: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.45rem',
+    padding: '0.35rem 0.75rem',
+    borderTop: '1px solid var(--border)',
+    background: 'rgba(255,255,255,0.02)',
+  },
+  typingAvatars: {
+    display: 'flex',
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  typingAvatar: {
+    width: 22,
+    height: 22,
+    borderRadius: '50%',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    fontSize: '0.62rem',
+    fontWeight: 700,
+    color: '#fff',
+    border: '2px solid var(--surface)',
+    boxSizing: 'border-box',
+  },
+  typingBubble: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.4rem',
+    background: 'var(--surface-hover)',
+    border: '1px solid var(--border)',
+    borderRadius: 999,
+    padding: '0.22rem 0.6rem',
+  },
+  typingDots: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 2.5,
+  },
+  typingDot: {
+    width: 4.5,
+    height: 4.5,
+    borderRadius: '50%',
+    background: 'var(--primary)',
+    display: 'inline-block',
+    animation: 'studyTypingBounce 1.1s infinite ease-in-out',
+  },
+  typingText: {
+    fontSize: '0.72rem',
+    color: 'var(--text-muted)',
+    fontWeight: 500,
   },
   emojiBar: {
     display: 'flex',
