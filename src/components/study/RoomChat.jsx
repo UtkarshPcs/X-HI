@@ -5,7 +5,9 @@
  */
 
 import { memo, useRef, useEffect, useState, useCallback } from 'react';
-import { Send, Pin, X } from 'lucide-react';
+import { Send, Pin, X, Smile } from 'lucide-react';
+
+const QUICK_EMOJIS = ['👍', '🔥', '😂', '❤️', '👏', '🎉', '🤔', '💯', '✅', '🙏'];
 
 function formatTime(ts) {
   if (!ts) return '';
@@ -105,6 +107,7 @@ const ChatMessage = memo(function ChatMessage({ msg, isOwn, isPrivileged, onPin 
  */
 const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUserPhone, disabled, pinnedMessage, onPin, onUnpin, isPrivileged }) {
   const [text, setText]         = useState('');
+  const [showEmojis, setShowEmojis] = useState(false);
   const bottomRef               = useRef(null);
   const chatBodyRef             = useRef(null);
   const inputRef                = useRef(null);
@@ -129,6 +132,7 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
     if (!trimmed || sending || disabled) return;
     onSend(trimmed);
     setText('');
+    setShowEmojis(false);
     // Force-scroll after sending own message
     setAutoScroll(true);
     setTimeout(() => {
@@ -136,6 +140,12 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
       inputRef.current?.focus();
     }, 50);
   }, [text, sending, disabled, onSend]);
+
+  const appendEmoji = useCallback((emoji) => {
+    if (disabled) return;
+    setText(prev => (prev + emoji).slice(0, 500));
+    inputRef.current?.focus();
+  }, [disabled]);
 
   function handleKeyDown(e) {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -215,8 +225,40 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
         </button>
       )}
 
+      {/* Quick emoji picker */}
+      {showEmojis && !disabled && (
+        <div style={styles.emojiBar} role="toolbar" aria-label="Quick emojis">
+          {QUICK_EMOJIS.map(emoji => (
+            <button
+              key={emoji}
+              type="button"
+              style={styles.emojiBtn}
+              onClick={() => appendEmoji(emoji)}
+              title={`Add ${emoji}`}
+              aria-label={`Add ${emoji}`}
+            >
+              {emoji}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Input bar */}
       <div style={styles.inputRow}>
+        <button
+          type="button"
+          style={{
+            ...styles.emojiToggleBtn,
+            color: showEmojis ? 'var(--primary)' : 'var(--text-muted)',
+            borderColor: showEmojis ? 'var(--primary)' : 'var(--border)',
+          }}
+          onClick={() => setShowEmojis(v => !v)}
+          disabled={disabled}
+          title="Emojis"
+          aria-label="Toggle emojis"
+        >
+          <Smile size={17} />
+        </button>
         <textarea
           ref={inputRef}
           style={styles.input}
@@ -328,6 +370,39 @@ const styles = {
     cursor: 'pointer',
     zIndex: 10,
     boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
+  },
+  emojiBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '0.25rem',
+    padding: '0.4rem 0.6rem',
+    borderTop: '1px solid var(--border)',
+    background: 'var(--surface-hover)',
+    flexWrap: 'wrap',
+  },
+  emojiBtn: {
+    background: 'transparent',
+    border: 'none',
+    borderRadius: 'var(--radius-sm)',
+    fontSize: '1.15rem',
+    lineHeight: 1,
+    padding: '0.3rem 0.4rem',
+    cursor: 'pointer',
+    transition: 'transform 0.1s, background 0.15s',
+  },
+  emojiToggleBtn: {
+    flexShrink: 0,
+    background: 'var(--surface-hover)',
+    border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-sm)',
+    width: 36,
+    height: 36,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    transition: 'color 0.15s, border-color 0.15s',
   },
   inputRow: {
     display: 'flex',
