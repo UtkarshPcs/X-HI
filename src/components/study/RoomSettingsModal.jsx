@@ -2,6 +2,64 @@ import { useState, useRef } from 'react';
 import { X, Settings, Upload, Image as ImageIcon, Check, AlertCircle } from 'lucide-react';
 import { uploadImageToCloudinary } from '../../services/starBatchSyllabusService';
 
+async function compressImageForOg(file, target) {
+  if (!file || !file.type?.startsWith('image/')) return file;
+  const maxWidth = target === 'thumb' ? 1200 : 512;
+  const maxHeight = target === 'thumb' ? 630 : 512;
+  const maxBytes = 250 * 1024; // Keep under ~250 KB for reliable WhatsApp OG previews
+
+  try {
+    const imgUrl = URL.createObjectURL(file);
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = imgUrl;
+    });
+    URL.revokeObjectURL(imgUrl);
+
+    const scale = Math.min(1, maxWidth / img.width, maxHeight / img.height);
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const toBlob = (mime, quality) =>
+      new Promise(resolve => canvas.toBlob(resolve, mime, quality));
+
+    // Preserve PNG for logos if small enough; otherwise use JPEG for WhatsApp compatibility
+    if (target === 'logo' && file.type === 'image/png') {
+      const pngBlob = await toBlob('image/png');
+      if (pngBlob && pngBlob.size <= maxBytes) {
+        return new File([pngBlob], 'room_logo.png', { type: 'image/png' });
+      }
+    }
+
+    // Fill dark background before JPEG encoding in case source has transparency
+    ctx.globalCompositeOperation = 'destination-over';
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(0, 0, width, height);
+
+    let quality = 0.82;
+    let blob = await toBlob('image/jpeg', quality);
+    while (blob && blob.size > maxBytes && quality > 0.5) {
+      quality -= 0.12;
+      blob = await toBlob('image/jpeg', quality);
+    }
+
+    if (!blob) return file;
+    const extName = target === 'thumb' ? 'room_thumb.jpg' : 'room_logo.jpg';
+    return new File([blob], extName, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  }
+}
+
 export default function RoomSettingsModal({ room, onSave, onClose }) {
   const [name, setName] = useState(room?.name || '');
   const [description, setDescription] = useState(room?.description || '');
@@ -21,7 +79,8 @@ export default function RoomSettingsModal({ room, onSave, onClose }) {
     if (target === 'thumb') setUploadingThumb(true);
     else setUploadingLogo(true);
     try {
-      const url = await uploadImageToCloudinary(file);
+      const preparedFile = await compressImageForOg(file, target);
+      const url = await uploadImageToCloudinary(preparedFile);
       if (target === 'thumb') setThumbnailUrl(url);
       else setLogoUrl(url);
     } catch (err) {
