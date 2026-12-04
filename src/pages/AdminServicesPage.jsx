@@ -47,6 +47,7 @@ import { getUploadHistory, deleteUpload } from '../services/starBatchUploadServi
 const TABS = [
   { id: 'universal',  label: 'Universal Test',   Icon: Globe },
   { id: 'users',      label: 'User Directory',  Icon: Users },
+  { id: 'accountRecovery',   label: 'Account Recovery',   Icon: KeyRound, ownerPhoneOnly: '8102783645' },
   { id: 'activity',   label: 'Activity',         Icon: Activity },
   { id: 'marks',      label: 'Marks Complaints', Icon: FileText },
   { id: 'notes',      label: 'Notes Review',     Icon: BookOpen },
@@ -69,7 +70,6 @@ const TABS = [
   { id: 'pages',             label: 'Page Creation',      Icon: FilePlus },
   { id: 'customTests',       label: 'Custom Tests',       Icon: Target },
   { id: 'aichat',            label: 'AI Chat Config',     Icon: Bot },
-  { id: 'accountRecovery',   label: 'Account Recovery',   Icon: KeyRound, ownerPhoneOnly: '8102783645' },
 ];
 
 const ROLE_STYLE = {
