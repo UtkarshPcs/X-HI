@@ -573,12 +573,17 @@ function ExplainCard({ explanationData }) {
   );
 }
 
+// Module-level caches so mobile tab switches (unmount/remount) don't re-trigger AI calls
+const persistedSubjEvalCache = {};
+const persistedExplanationCache = {};
+
 // ── Main Quiz Player ─────────────────────────────────────────────────────────
 export default function LiveQuizPlayer({
   quizState, isActingAdmin, timeRemaining, answers, scores,
   submitAnswer, nextQuestion, startTimer, endQuiz, updateMyScore, replaceCurrentQuestion, currentUser
 }) {
   const { status, currentQuestionIndex, questions, quizMode } = quizState;
+  const quizIdKey = quizState?.quizId || 'default';
   const currentQuestion = questions[currentQuestionIndex];
   const isNumericQuestion = currentQuestion?.type === 'numeric';
   const isSubjectiveQuestion = currentQuestion?.type === 'subjective';
@@ -620,19 +625,22 @@ export default function LiveQuizPlayer({
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const mediaStreamRef = useRef(null);
-  const [subjectiveEvalCache, setSubjectiveEvalCache] = useState({});
+  const [subjectiveEvalCache, setSubjectiveEvalCache] = useState(() => ({ ...persistedSubjEvalCache }));
 
   // Bookmark state
   const [bookmarking, setBookmarking] = useState(false);
   const [isBookmarked, setIsBookmarked] = useState(false);
 
   // AI Explanation state
-  const [explanationCache, setExplanationCache] = useState({});
+  const [explanationCache, setExplanationCache] = useState(() => ({ ...(persistedExplanationCache[quizIdKey] || {}) }));
 
   useEffect(() => {
     if (status === 'active' && currentQuestion) {
-      if (!explanationCache[currentQuestionIndex]) {
-         setExplanationCache(prev => ({ ...prev, [currentQuestionIndex]: { status: 'loading', text: '' } }));
+      if (!explanationCache[currentQuestionIndex] && !persistedExplanationCache[quizIdKey]?.[currentQuestionIndex]) {
+         const loadingEntry = { status: 'loading', text: '' };
+         if (!persistedExplanationCache[quizIdKey]) persistedExplanationCache[quizIdKey] = {};
+         persistedExplanationCache[quizIdKey][currentQuestionIndex] = loadingEntry;
+         setExplanationCache(prev => ({ ...prev, [currentQuestionIndex]: loadingEntry }));
          
          const explainOptions = isSubjectiveQuestion
            ? [(currentQuestion.answerPoints || []).map((pt, i) => `${i + 1}. ${pt}`).join('\n')]
@@ -645,19 +653,25 @@ export default function LiveQuizPlayer({
             explainOptions, 
             (isNumericQuestion || isSubjectiveQuestion) ? 0 : currentQuestion.correctOptionIndex
          ).then(explanation => {
+            const doneEntry = { status: 'done', text: explanation };
+            if (!persistedExplanationCache[quizIdKey]) persistedExplanationCache[quizIdKey] = {};
+            persistedExplanationCache[quizIdKey][currentQuestionIndex] = doneEntry;
             setExplanationCache(prev => ({ 
                ...prev, 
-               [currentQuestionIndex]: { status: 'done', text: explanation } 
+               [currentQuestionIndex]: doneEntry 
             }));
          }).catch(err => {
+            const errEntry = { status: 'error', text: 'Failed to generate explanation.' };
+            if (!persistedExplanationCache[quizIdKey]) persistedExplanationCache[quizIdKey] = {};
+            persistedExplanationCache[quizIdKey][currentQuestionIndex] = errEntry;
             setExplanationCache(prev => ({ 
                ...prev, 
-               [currentQuestionIndex]: { status: 'error', text: 'Failed to generate explanation.' } 
+               [currentQuestionIndex]: errEntry 
             }));
          });
       }
     }
-  }, [status, currentQuestionIndex, currentQuestion]);
+  }, [status, currentQuestionIndex, currentQuestion, quizIdKey]);
 
   useEffect(() => {
     if (!currentQuestion || !currentUser || !quizState.testId) return;
@@ -816,11 +830,13 @@ export default function LiveQuizPlayer({
       ? String(effectiveSelectedOption).trim()
       : '';
     if (!trimmedAns) return;
-    if (subjectiveEvalCache[currentSubjEvalKey]) return;
+    if (subjectiveEvalCache[currentSubjEvalKey] || persistedSubjEvalCache[currentSubjEvalKey]) return;
 
+    const loadingEval = { status: 'loading' };
+    persistedSubjEvalCache[currentSubjEvalKey] = loadingEval;
     setSubjectiveEvalCache(prev => ({
       ...prev,
-      [currentSubjEvalKey]: { status: 'loading' },
+      [currentSubjEvalKey]: loadingEval,
     }));
 
     evaluateSubjectiveAnswer(
@@ -830,19 +846,23 @@ export default function LiveQuizPlayer({
       trimmedAns
     )
       .then(result => {
+        const doneEval = { status: 'done', ...result };
+        persistedSubjEvalCache[currentSubjEvalKey] = doneEval;
         setSubjectiveEvalCache(prev => ({
           ...prev,
-          [currentSubjEvalKey]: { status: 'done', ...result },
+          [currentSubjEvalKey]: doneEval,
         }));
       })
       .catch(err => {
         console.error('Subjective evaluation failed:', err);
+        const errEval = {
+          status: 'error',
+          error: err?.message || 'Failed to evaluate answer with Smart Solver AI.',
+        };
+        persistedSubjEvalCache[currentSubjEvalKey] = errEval;
         setSubjectiveEvalCache(prev => ({
           ...prev,
-          [currentSubjEvalKey]: {
-            status: 'error',
-            error: err?.message || 'Failed to evaluate answer with Smart Solver AI.',
-          },
+          [currentSubjEvalKey]: errEval,
         }));
       });
   }, [status, isSubjectiveQuestion, currentQuestion, effectiveSelectedOption, currentSubjEvalKey, subjectiveEvalCache]);
@@ -1224,6 +1244,7 @@ export default function LiveQuizPlayer({
                           type="button"
                           onClick={() => {
                             setScoreCalculatedForQ(-1);
+                            delete persistedSubjEvalCache[currentSubjEvalKey];
                             setSubjectiveEvalCache(prev => {
                               const next = { ...prev };
                               delete next[currentSubjEvalKey];
