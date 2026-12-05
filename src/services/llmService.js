@@ -1,39 +1,142 @@
-const AI_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const AI_API_KEY = import.meta.env.GROQ_API_KEY;
-const MODEL_NAME = 'openai/gpt-oss-120b';
+const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_API_KEY = import.meta.env.GROQ_API_KEY || import.meta.env.VITE_GROQ_API_KEY;
+const GROQ_MODEL_NAME = 'openai/gpt-oss-120b';
 
-async function callLLM(systemPrompt, userPrompt, responseFormat = 'text') {
-  if (!AI_API_KEY) {
-    throw new Error("Smart Solver AI API Key is missing. Please set GROQ_API_KEY in your local environment.");
-  }
-  
+const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_API_KEY = import.meta.env.OPENROUTER_API_KEY || import.meta.env.VITE_OPENROUTER_API_KEY;
+const OPENROUTER_FREE_MODELS = [
+  'qwen/qwen3-235b-a22b:free',
+  'deepseek/deepseek-chat-v3-0324:free',
+  'qwen/qwen-2.5-72b-instruct:free',
+  'openrouter/free',
+];
+
+const GEMINI_API_KEY = import.meta.env.GEMINI_API_KEY || import.meta.env.VITE_GEMINI_API_KEY;
+const GEMINI_FLASH_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+
+async function callGroq(systemPrompt, userPrompt, responseFormat = 'text') {
   const body = {
-    model: MODEL_NAME,
+    model: GROQ_MODEL_NAME,
     messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt }
-    ]
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
   };
 
   if (responseFormat === 'json') {
-    body.response_format = { type: "json_object" };
+    body.response_format = { type: 'json_object' };
   }
 
-  const response = await fetch(AI_API_URL, {
+  const response = await fetch(GROQ_API_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${AI_API_KEY}`
+      'Authorization': `Bearer ${GROQ_API_KEY}`,
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
   });
 
   if (!response.ok) {
-    throw new Error('Our servers are currently experiencing high traffic. Please try again in a moment.');
+    throw new Error(`Groq HTTP ${response.status}`);
   }
 
   const data = await response.json();
-  return data.choices[0].message.content;
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content) throw new Error('Empty Groq response');
+  return content;
+}
+
+async function callOpenRouter(systemPrompt, userPrompt) {
+  let lastErr;
+  for (const model of OPENROUTER_FREE_MODELS) {
+    try {
+      const response = await fetch(OPENROUTER_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
+          'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://x-hi.vercel.app',
+          'X-Title': 'Smart Solver AI',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+
+      if (!response.ok) {
+        lastErr = new Error(`OpenRouter (${model}) HTTP ${response.status}`);
+        continue;
+      }
+
+      const data = await response.json();
+      const content = data?.choices?.[0]?.message?.content;
+      if (content) return content;
+      lastErr = new Error(`Empty OpenRouter (${model}) response`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('OpenRouter failed');
+}
+
+async function callGemini(systemPrompt, userPrompt, responseFormat = 'text') {
+  let lastErr;
+  for (const model of GEMINI_FLASH_MODELS) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+      const body = {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      };
+      if (responseFormat === 'json') {
+        body.generationConfig = { responseMimeType: 'application/json' };
+      }
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+      if (!response.ok) {
+        lastErr = new Error(`Gemini (${model}) HTTP ${response.status}`);
+        continue;
+      }
+
+      const data = await response.json();
+      const content = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim();
+      if (content) return content;
+      lastErr = new Error(`Empty Gemini (${model}) response`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Gemini failed');
+}
+
+async function callLLM(systemPrompt, userPrompt, responseFormat = 'text') {
+  const providers = [];
+  if (GROQ_API_KEY) providers.push({ name: 'Primary', fn: () => callGroq(systemPrompt, userPrompt, responseFormat) });
+  if (OPENROUTER_API_KEY) providers.push({ name: 'OpenRouter', fn: () => callOpenRouter(systemPrompt, userPrompt) });
+  if (GEMINI_API_KEY) providers.push({ name: 'Gemini', fn: () => callGemini(systemPrompt, userPrompt, responseFormat) });
+
+  if (providers.length === 0) {
+    throw new Error('Smart Solver AI API Key is missing. Please set GROQ_API_KEY, OPENROUTER_API_KEY, or GEMINI_API_KEY.');
+  }
+
+  for (const provider of providers) {
+    try {
+      return await provider.fn();
+    } catch (err) {
+      console.warn(`[Smart Solver AI] ${provider.name} provider failed, trying next fallback:`, err?.message || err);
+    }
+  }
+
+  throw new Error('Our servers are currently experiencing high traffic. Please try again in a moment.');
 }
 
 export async function processAiChatQuery(question, allowedChapters) {
@@ -181,31 +284,94 @@ Do not output any other text besides the JSON.`;
   }
 }
 
-export async function transcribeAudio(audioBlob) {
-  if (!AI_API_KEY) {
-    throw new Error("Smart Solver AI API Key is missing. Please set GROQ_API_KEY in your local environment.");
-  }
-  
-  const formData = new FormData();
-  formData.append('file', audioBlob, 'audio.webm');
-  formData.append('model', 'whisper-large-v3-turbo');
-  formData.append('temperature', '0');
-
-  const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${AI_API_KEY}`
-    },
-    body: formData
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
   });
+}
 
-  if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error?.message || 'Failed to transcribe audio');
+async function transcribeWithGemini(audioBlob) {
+  const base64Audio = await blobToBase64(audioBlob);
+  const mimeType = (audioBlob.type || 'audio/webm').split(';')[0];
+  let lastErr;
+
+  for (const model of GEMINI_FLASH_MODELS) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{
+            role: 'user',
+            parts: [
+              { text: 'Transcribe the exact spoken words from this audio accurately. Output ONLY the transcribed text, with no extra commentary.' },
+              { inlineData: { mimeType, data: base64Audio } },
+            ],
+          }],
+        }),
+      });
+
+      if (!response.ok) {
+        lastErr = new Error(`Gemini (${model}) HTTP ${response.status}`);
+        continue;
+      }
+
+      const data = await response.json();
+      const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim();
+      if (text) return text;
+      lastErr = new Error(`Empty Gemini (${model}) transcription`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Failed to transcribe audio');
+}
+
+export async function transcribeAudio(audioBlob) {
+  if (!GROQ_API_KEY && !GEMINI_API_KEY) {
+    throw new Error('Smart Solver AI API Key is missing. Please set GROQ_API_KEY or GEMINI_API_KEY.');
   }
 
-  const data = await response.json();
-  return data.text;
+  if (GROQ_API_KEY) {
+    try {
+      const formData = new FormData();
+      formData.append('file', audioBlob, 'audio.webm');
+      formData.append('model', 'whisper-large-v3-turbo');
+      formData.append('temperature', '0');
+
+      const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${GROQ_API_KEY}`,
+        },
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.error?.message || `HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      if (data?.text) return data.text;
+      throw new Error('Empty transcription');
+    } catch (err) {
+      if (!GEMINI_API_KEY) {
+        throw new Error(err?.message || 'Failed to transcribe audio');
+      }
+      console.warn('[Smart Solver AI] Primary voice transcription failed, falling back to Gemini:', err?.message || err);
+    }
+  }
+
+  return transcribeWithGemini(audioBlob);
 }
 
 export async function parseDictatedHomework(transcript) {
