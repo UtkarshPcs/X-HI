@@ -468,10 +468,10 @@ ${optionsText}
 Correct Answer: ${String.fromCharCode(65 + correctOptionIndex)}. ${correctOptionText}
 
 STRICT RULES:
-1. Explain clearly and concisely why this answer is the correct one.
-2. If applicable, briefly explain why the other options are incorrect.
-3. Use the provided context below if it helps, but you can also use your general academic knowledge to explain the concept.
-4. Format the output in clean, readable markdown with headings, bullet points, and bold text where appropriate. Use LaTeX for math equations.
+1. Keep the explanation VERY SHORT, SIMPLE, and EASY TO UNDERSTAND (around 2 to 4 short sentences or 3 brief bullet points max, under ~60 words).
+2. State clearly why the correct answer is right in plain, student-friendly language. Do NOT write long essays or big headings.
+3. Use the provided context below if it helps, otherwise use general academic knowledge.
+4. Use simple markdown and inline $...$ LaTeX only when needed.
 
 --- Context ---
 ${contextResults}`;

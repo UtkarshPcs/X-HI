@@ -5,7 +5,7 @@
  */
 
 import {
-  collection, doc, getDoc, getDocs, setDoc, query, where,
+  collection, doc, getDoc, getDocs, setDoc, deleteDoc, query, where,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 
@@ -13,6 +13,7 @@ const ARCHIVE_ROOT = 'studyRooms';
 const ARCHIVE_DOC = '__json_quizzes__';
 const QUIZZES_SUB = 'quizzes';
 const USER_QUIZZES_SUB = 'userQuizzes';
+const LIBRARY_SUB = 'library';
 
 function quizDocRef(quizId) {
   return doc(db, ARCHIVE_ROOT, ARCHIVE_DOC, QUIZZES_SUB, String(quizId));
@@ -114,4 +115,47 @@ export async function getUserJsonQuizArchive(userPhone) {
   // Sort newest first
   combined.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   return combined;
+}
+
+function libraryDocRef(id) {
+  return doc(db, ARCHIVE_ROOT, ARCHIVE_DOC, LIBRARY_SUB, String(id));
+}
+
+/**
+ * Saves or updates a JSON quiz in the shared Study Room Library.
+ */
+export async function saveJsonQuizToLibrary({ id, title, subject, difficulty, jsonData, createdBy }) {
+  const docId = id ? String(id) : `lib_${Date.now()}`;
+  const now = Date.now();
+  const payload = {
+    id: docId,
+    title: String(title || jsonData?.title || 'Untitled Quiz').trim(),
+    subject: String(subject || jsonData?.subject || 'Custom').trim(),
+    difficulty: String(difficulty || jsonData?.difficulty || 'Mixed').trim(),
+    questionCount: Array.isArray(jsonData?.questions) ? jsonData.questions.length : 0,
+    jsonData,
+    createdBy: createdBy || '',
+    updatedAt: now,
+    ...(!id ? { createdAt: now } : {}),
+  };
+  await setDoc(libraryDocRef(docId), payload, { merge: true });
+  return payload;
+}
+
+/**
+ * Fetches all saved JSON quizzes from the Library, newest first.
+ */
+export async function getJsonQuizLibrary() {
+  const snap = await getDocs(collection(db, ARCHIVE_ROOT, ARCHIVE_DOC, LIBRARY_SUB));
+  return snap.docs
+    .map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+}
+
+/**
+ * Deletes a saved JSON quiz from the Library.
+ */
+export async function deleteJsonQuizFromLibrary(id) {
+  if (!id) return;
+  await deleteDoc(libraryDocRef(id));
 }

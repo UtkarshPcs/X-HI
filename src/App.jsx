@@ -22,6 +22,7 @@ const AdminPanel = lazy(() => import('./pages/AdminPanel'));
 const SyllabusPage = lazy(() => import('./pages/SyllabusPage'));
 const ClassInfoPage = lazy(() => import('./pages/ClassInfoPage'));
 const AdminServicesPage = lazy(() => import('./pages/AdminServicesPage'));
+const JsonQuizStudioPage = lazy(() => import('./pages/JsonQuizStudioPage'));
 const TestScoresPage = lazy(() => import('./pages/TestScoresPage'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
 const MathsDashboard = lazy(() => import('./pages/MathsDashboard'));
@@ -143,6 +144,7 @@ function AppInner() {
               <Route path="/syllabus" element={<SyllabusPage />} />
               <Route path="/class-info" element={<ClassInfoPage />} />
               <Route path="/admin-services" element={<AdminServicesPage />} />
+              <Route path="/json-quiz-studio" element={<JsonQuizStudioPage />} />
               <Route path="/test-scores" element={<TestScoresPage />} />
               <Route path="/notifications" element={<NotificationsPage />} />
               <Route path="/maths" element={<MathsDashboard />} />

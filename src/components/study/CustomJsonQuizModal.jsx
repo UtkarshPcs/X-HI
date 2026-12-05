@@ -2,11 +2,12 @@ import { useState, useRef, useMemo, useEffect } from 'react';
 import {
   X, Play, Users, Clock, Shield, AlertCircle,
   Copy, Check, Upload, FileJson, Sparkles, CheckCircle2,
-  Layers, BookOpen, Hash,
+  Layers, BookOpen, Hash, FolderOpen,
 } from 'lucide-react';
 import { syllabusData } from '../../data/syllabusData';
+import { getJsonQuizLibrary } from '../../services/jsonQuizArchiveService';
 
-const JSON_TEMPLATE = {
+export const JSON_TEMPLATE = {
   title: 'Quadratic Equations & Arithmetic Practice',
   subject: 'Maths',
   difficulty: 'Medium',
@@ -44,9 +45,9 @@ const JSON_TEMPLATE = {
   ],
 };
 
-const JSON_TEMPLATE_STR = JSON.stringify(JSON_TEMPLATE, null, 2);
+export const JSON_TEMPLATE_STR = JSON.stringify(JSON_TEMPLATE, null, 2);
 
-const AI_PROMPT_TEMPLATE = `Generate a set of 10 questions on [TOPIC / CHAPTER] for [CLASS / EXAM].
+export const AI_PROMPT_TEMPLATE = `Generate a set of 10 questions on [TOPIC / CHAPTER] for [CLASS / EXAM].
 Return ONLY valid JSON (no markdown code fences, no extra text) matching this exact structure:
 
 ${JSON_TEMPLATE_STR}
@@ -59,6 +60,7 @@ Field-by-Field Explanation:
   Inside each question object:
   - "type" (string, optional, default "mcq"): "mcq" (4 options), "numeric" (number-only answer), or "subjective" (pointer-based written/voice answer checked by AI).
   - "text" (string, REQUIRED): The question text. Use $...$ for inline LaTeX math if needed.
+  - "image" (string, optional): Public image URL (https://...) to display with the question (for diagrams, graphs, figures).
   - "time" (number, optional, default 30): Fixed time limit in SECONDS for this specific question (5 to 3600, e.g., 30, 60, 120, or 600 for long problems).
   - "topic" (string, optional): Sub-topic name.
   - "difficulty" (string, optional): "Easy", "Medium", "Hard", or "Super Hard".
@@ -149,7 +151,7 @@ function formatLineError(text, questionIndex, fieldName, reason) {
   return `${linePrefix}(Question #${questionIndex + 1}): ${reason}`;
 }
 
-function parseAndValidateQuizJson(rawText) {
+export function parseAndValidateQuizJson(rawText) {
   const trimmed = rawText.trim();
   if (!trimmed) return { error: null, parsed: null };
 
@@ -219,6 +221,28 @@ function parseAndValidateQuizJson(rawText) {
       qTime = Math.round(parsedTime);
     }
 
+    const rawImage = q.image ?? q.imageUrl ?? q.img;
+    let qImage = null;
+    if (rawImage !== undefined && rawImage !== null && String(rawImage).trim() !== '') {
+      const imgStr = String(rawImage).trim();
+      if (!/^https?:\/\/\S+$/i.test(imgStr) && !imgStr.startsWith('/')) {
+        return {
+          error: formatLineError(cleaned, i, 'image', `Invalid "image" URL ("${imgStr}"). Must be a public http(s):// URL.`),
+          parsed: null,
+        };
+      }
+      qImage = imgStr;
+    }
+
+    const baseFields = {
+      text: qText,
+      time: qTime,
+      topic: typeof q.topic === 'string' ? q.topic.trim() : '',
+      difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
+      originalIndex: i,
+      ...(qImage ? { image: qImage } : {}),
+    };
+
     if (qType === 'subjective') {
       const rawPoints = q.answerPoints ?? q.points ?? q.correctAnswer;
       let cleanPoints = [];
@@ -253,14 +277,10 @@ function parseAndValidateQuizJson(rawText) {
       }
 
       normalizedQuestions.push({
+        ...baseFields,
         type: 'subjective',
-        text: qText,
         answerPoints: cleanPoints,
         marks: qMarks,
-        time: qTime,
-        topic: typeof q.topic === 'string' ? q.topic.trim() : '',
-        difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
-        originalIndex: i,
       });
     } else if (qType === 'numeric') {
       const rawAns = q.correctAnswer;
@@ -273,13 +293,9 @@ function parseAndValidateQuizJson(rawText) {
       }
 
       normalizedQuestions.push({
+        ...baseFields,
         type: 'numeric',
-        text: qText,
         correctAnswer: Number(ansStr),
-        time: qTime,
-        topic: typeof q.topic === 'string' ? q.topic.trim() : '',
-        difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
-        originalIndex: i,
       });
     } else {
       if (!Array.isArray(q.options) || q.options.length < 2) {
@@ -306,14 +322,10 @@ function parseAndValidateQuizJson(rawText) {
       }
 
       normalizedQuestions.push({
+        ...baseFields,
         type: 'mcq',
-        text: qText,
         options: cleanOptions,
         correctOptionIndex: correctIdx,
-        time: qTime,
-        topic: typeof q.topic === 'string' ? q.topic.trim() : '',
-        difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
-        originalIndex: i,
       });
     }
   }
@@ -347,8 +359,33 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
   const [showSchemaPreview, setShowSchemaPreview] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [showLibrary, setShowLibrary] = useState(false);
+  const [libraryItems, setLibraryItems] = useState([]);
+  const [loadingLibrary, setLoadingLibrary] = useState(false);
 
   const fileInputRef = useRef(null);
+
+  const handleToggleLibrary = async () => {
+    const next = !showLibrary;
+    setShowLibrary(next);
+    if (next) {
+      setLoadingLibrary(true);
+      try {
+        const items = await getJsonQuizLibrary();
+        setLibraryItems(items);
+      } catch (err) {
+        setSubmitError(err?.message || 'Failed to load quiz library.');
+      } finally {
+        setLoadingLibrary(false);
+      }
+    }
+  };
+
+  const handleImportFromLibrary = (item) => {
+    setJsonInput(JSON.stringify(item.jsonData || {}, null, 2));
+    setSubmitError('');
+    setShowLibrary(false);
+  };
 
   const subjectOptions = useMemo(() => {
     if (!selectedSection) return [];
@@ -498,7 +535,7 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
           <div style={styles.field}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <label style={styles.label}>2. Paste or Upload Quiz JSON</label>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -508,6 +545,13 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
                 />
                 <button
                   type="button"
+                  style={{ ...styles.uploadBtn, borderColor: 'rgba(16,185,129,0.38)', color: '#6ee7b7' }}
+                  onClick={handleToggleLibrary}
+                >
+                  <FolderOpen size={13} /> {showLibrary ? 'Hide Library' : 'Library'}
+                </button>
+                <button
+                  type="button"
                   style={styles.uploadBtn}
                   onClick={() => fileInputRef.current?.click()}
                 >
@@ -515,6 +559,56 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
                 </button>
               </div>
             </div>
+
+            {showLibrary && (
+              <div style={{
+                padding: '0.65rem', borderRadius: '10px',
+                background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.25)',
+                display: 'flex', flexDirection: 'column', gap: '0.45rem',
+                maxHeight: '190px', overflowY: 'auto', marginBottom: '0.4rem',
+              }}>
+                {loadingLibrary ? (
+                  <div style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.6)', padding: '0.5rem', textAlign: 'center' }}>
+                    Loading saved quizzes…
+                  </div>
+                ) : libraryItems.length === 0 ? (
+                  <div style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.55)', padding: '0.5rem', textAlign: 'center' }}>
+                    No saved quizzes in Library yet. Save quizzes from Admin → JSON Quiz Studio.
+                  </div>
+                ) : (
+                  libraryItems.map(item => (
+                    <div
+                      key={item.id}
+                      style={{
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem',
+                        padding: '0.45rem 0.65rem', borderRadius: '8px',
+                        background: 'rgba(0,0,0,0.25)', border: '1px solid rgba(255,255,255,0.08)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {item.title}
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.55)' }}>
+                          {item.subject} • {item.questionCount} Qs • {item.difficulty}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleImportFromLibrary(item)}
+                        style={{
+                          padding: '0.32rem 0.65rem', borderRadius: '7px', cursor: 'pointer', flexShrink: 0,
+                          background: 'rgba(16,185,129,0.2)', border: '1px solid rgba(16,185,129,0.45)',
+                          color: '#34d399', fontSize: '0.76rem', fontWeight: 700,
+                        }}
+                      >
+                        Import
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
 
             <textarea
               style={styles.textarea}

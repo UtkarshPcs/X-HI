@@ -368,6 +368,110 @@ const lbStyles = {
   },
 };
 
+// ── Smart Question Image (preloaded + skeleton + tap-to-zoom) ─────────────────
+function QuestionImage({ src }) {
+  const [status, setStatus] = useState('loading');
+  const [zoomed, setZoomed] = useState(false);
+  const imgRef = useRef(null);
+
+  useEffect(() => {
+    setStatus('loading');
+    setZoomed(false);
+    if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+      setStatus('loaded');
+    }
+  }, [src]);
+
+  if (!src) return null;
+
+  return (
+    <>
+      <div style={{
+        marginTop: '0.85rem',
+        width: '100%',
+        maxWidth: '100%',
+        borderRadius: '12px',
+        overflow: 'hidden',
+        border: '1px solid rgba(255,255,255,0.1)',
+        background: 'rgba(255,255,255,0.03)',
+        position: 'relative',
+        minHeight: status === 'loading' ? '140px' : 'auto',
+      }}>
+        {status === 'loading' && (
+          <div style={{
+            position: 'absolute', inset: 0,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            color: 'rgba(255,255,255,0.45)', fontSize: '0.82rem',
+            background: 'linear-gradient(90deg, rgba(255,255,255,0.03) 25%, rgba(255,255,255,0.07) 50%, rgba(255,255,255,0.03) 75%)',
+          }}>
+            Loading image…
+          </div>
+        )}
+        {status === 'error' ? (
+          <div style={{
+            padding: '0.85rem 1rem',
+            color: 'rgba(255,255,255,0.55)',
+            fontSize: '0.82rem',
+            textAlign: 'center',
+          }}>
+            Could not load image.{' '}
+            <a href={src} target="_blank" rel="noopener noreferrer" style={{ color: '#93c5fd', textDecoration: 'underline' }}>
+              Open link
+            </a>
+          </div>
+        ) : (
+          <img
+            ref={imgRef}
+            src={src}
+            alt="Question illustration"
+            loading="eager"
+            decoding="async"
+            fetchPriority="high"
+            referrerPolicy="no-referrer"
+            onLoad={() => setStatus('loaded')}
+            onError={() => setStatus('error')}
+            onClick={() => setZoomed(true)}
+            style={{
+              display: 'block',
+              width: '100%',
+              maxWidth: '100%',
+              maxHeight: '300px',
+              objectFit: 'contain',
+              cursor: 'zoom-in',
+              opacity: status === 'loaded' ? 1 : 0,
+              transition: 'opacity 0.18s ease',
+            }}
+          />
+        )}
+      </div>
+
+      {zoomed && (
+        <div
+          onClick={() => setZoomed(false)}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 9999,
+            background: 'rgba(0,0,0,0.88)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: '1rem', cursor: 'zoom-out',
+          }}
+        >
+          <img
+            src={src}
+            alt="Question illustration zoomed"
+            referrerPolicy="no-referrer"
+            style={{
+              maxWidth: '96vw',
+              maxHeight: '90vh',
+              objectFit: 'contain',
+              borderRadius: '10px',
+            }}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
 // ── AI Explanation Card ──────────────────────────────────────────────────────
 function ExplainCard({ explanationData }) {
   const [expanded, setExpanded] = useState(false);
@@ -381,6 +485,10 @@ function ExplainCard({ explanationData }) {
       borderRadius: '16px', 
       overflow: 'hidden', 
       marginTop: '1rem',
+      width: '100%',
+      maxWidth: '100%',
+      minWidth: 0,
+      boxSizing: 'border-box',
       boxShadow: '0 4px 20px rgba(0,0,0,0.2)'
     }}>
        <button 
@@ -411,24 +519,39 @@ function ExplainCard({ explanationData }) {
        </button>
        
        {expanded && (
-          <div style={{ padding: '0 1.5rem 1.5rem 1.5rem', borderTop: '1px solid rgba(167,139,250,0.1)' }}>
+          <div style={{ padding: '0 1rem 1.15rem 1rem', borderTop: '1px solid rgba(167,139,250,0.1)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', overflowX: 'hidden' }}>
             <style>{`
+              .ai-explanation-md {
+                max-width: 100%;
+                overflow-wrap: anywhere;
+                word-break: break-word;
+              }
               .ai-explanation-md ul, .ai-explanation-md ol {
-                padding-left: 1.5rem !important;
-                margin-bottom: 1rem;
+                padding-left: 1.25rem !important;
+                margin-bottom: 0.75rem;
               }
               .ai-explanation-md li {
-                margin-bottom: 0.4rem;
+                margin-bottom: 0.35rem;
               }
               .ai-explanation-md h1, .ai-explanation-md h2, .ai-explanation-md h3, .ai-explanation-md h4 {
-                margin-top: 1.5rem;
-                margin-bottom: 0.75rem;
+                margin-top: 1rem;
+                margin-bottom: 0.5rem;
                 color: #fff;
                 font-weight: 600;
               }
               .ai-explanation-md p {
-                margin-bottom: 1rem;
-                line-height: 1.6;
+                margin-bottom: 0.75rem;
+                line-height: 1.55;
+              }
+              .ai-explanation-md .katex-display,
+              .ai-explanation-md pre,
+              .ai-explanation-md table {
+                max-width: 100%;
+                overflow-x: auto;
+                overflow-y: hidden;
+              }
+              .ai-explanation-md code {
+                word-break: break-word;
               }
             `}</style>
             {explanationData.status === 'loading' ? (
@@ -574,6 +697,23 @@ export default function LiveQuizPlayer({
     }
     setBookmarking(false);
   }
+
+  // Preload current & upcoming question images in the background for instant rendering
+  useEffect(() => {
+    if (!Array.isArray(questions) || questions.length === 0) return;
+    const indicesToPreload = [currentQuestionIndex, currentQuestionIndex + 1, currentQuestionIndex + 2];
+    const preloaded = [];
+    indicesToPreload.forEach(idx => {
+      const imgUrl = questions[idx]?.image;
+      if (imgUrl) {
+        const img = new Image();
+        img.referrerPolicy = 'no-referrer';
+        img.decoding = 'async';
+        img.src = imgUrl;
+        preloaded.push(img);
+      }
+    });
+  }, [questions, currentQuestionIndex]);
 
   // Reset optimistic state when question or quiz changes
   useEffect(() => {
@@ -919,12 +1059,13 @@ export default function LiveQuizPlayer({
               <span>Subjective ({currentQuestion.marks || currentQuestion.answerPoints?.length || 1} Marks)</span>
             </div>
           )}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem' }}>
-            <div className="markdown-body custom-md" style={{ flex: 1, color: '#fff', fontSize: '1.1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem', minWidth: 0 }}>
+            <div className="markdown-body custom-md" style={{ flex: 1, minWidth: 0, maxWidth: '100%', color: '#fff', fontSize: '1.1rem', overflowWrap: 'anywhere' }}>
               <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
                 {formatMath(currentQuestion.text)}
               </ReactMarkdown>
               {currentQuestion.diagram && <DiagramRenderer diagram={currentQuestion.diagram} />}
+              {currentQuestion.image && <QuestionImage src={currentQuestion.image} />}
             </div>
             
             <button 
@@ -982,38 +1123,49 @@ export default function LiveQuizPlayer({
                     }}
                   />
 
-                  <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <button
-                      type="button"
-                      disabled={effectiveSelectedOption !== null || isTranscribing}
-                      onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
-                      style={{
-                        display: 'inline-flex', alignItems: 'center', gap: '0.45rem',
-                        padding: '0.75rem 1.05rem', borderRadius: '10px', cursor: 'pointer',
-                        fontWeight: 700, fontSize: '0.88rem',
-                        background: isRecording ? 'rgba(239,68,68,0.18)' : 'rgba(139,92,246,0.16)',
-                        border: `1px solid ${isRecording ? 'rgba(239,68,68,0.5)' : 'rgba(139,92,246,0.4)'}`,
-                        color: isRecording ? '#fca5a5' : '#c4b5fd',
-                        opacity: (effectiveSelectedOption !== null || isTranscribing) ? 0.5 : 1,
-                      }}
-                    >
-                      {isTranscribing ? (
-                        <>
-                          <RefreshCw size={15} className="spin" />
-                          <span>Transcribing with Groq…</span>
-                        </>
-                      ) : isRecording ? (
-                        <>
-                          <Square size={14} fill="#ef4444" color="#ef4444" />
-                          <span>Stop Voice Recording</span>
-                        </>
-                      ) : (
-                        <>
-                          <Mic size={15} />
-                          <span>Voice Mode (Groq STT)</span>
-                        </>
-                      )}
-                    </button>
+                  <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', alignItems: 'flex-start' }}>
+                      <button
+                        type="button"
+                        disabled={effectiveSelectedOption !== null || isTranscribing}
+                        onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: '0.5rem',
+                          padding: '0.75rem 1.1rem', borderRadius: '10px', cursor: 'pointer',
+                          fontWeight: 700, fontSize: '0.88rem', transition: 'all 0.2s ease',
+                          background: isRecording ? 'rgba(239,68,68,0.22)' : 'rgba(139,92,246,0.16)',
+                          border: `1px solid ${isRecording ? 'rgba(239,68,68,0.65)' : 'rgba(139,92,246,0.4)'}`,
+                          color: isRecording ? '#fecaca' : '#c4b5fd',
+                          boxShadow: isRecording ? '0 0 0 3px rgba(239,68,68,0.18)' : 'none',
+                          animation: isRecording ? 'pulse 1.2s infinite' : 'none',
+                          opacity: (effectiveSelectedOption !== null || isTranscribing) ? 0.5 : 1,
+                        }}
+                      >
+                        {isTranscribing ? (
+                          <>
+                            <RefreshCw size={15} className="spin" />
+                            <span>Transcribing...</span>
+                          </>
+                        ) : isRecording ? (
+                          <>
+                            <Square size={13} fill="#ef4444" color="#ef4444" />
+                            <span>Recording...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Mic size={15} />
+                            <span>Voice mode</span>
+                          </>
+                        )}
+                      </button>
+                      <span style={{ fontSize: '0.74rem', color: isRecording ? '#fca5a5' : 'rgba(255,255,255,0.52)', paddingLeft: '0.15rem' }}>
+                        {isTranscribing
+                          ? 'Converting your speech to text…'
+                          : isRecording
+                            ? 'Listening… click to stop recording'
+                            : 'Click to record your answer'}
+                      </span>
+                    </div>
 
                     <button
                       type="submit"
@@ -1630,7 +1782,9 @@ function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, cu
 const styles = {
   container: {
     height: '100%', display: 'flex', flexDirection: 'column', 
-    background: '#0B1220', padding: '1.5rem', borderRadius: '12px', overflowY: 'auto'
+    background: '#0B1220', padding: '1rem', borderRadius: '12px',
+    overflowY: 'auto', overflowX: 'hidden', width: '100%', maxWidth: '100%',
+    minWidth: 0, boxSizing: 'border-box'
   },
   header: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' },
   qIndex: { fontSize: '1rem', fontWeight: 600, color: 'var(--text-muted)' },
@@ -1717,7 +1871,7 @@ const styles = {
   },
 
   // Question card
-  qCard: { flex: 1, display: 'flex', flexDirection: 'column' },
+  qCard: { flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' },
   optionsList: { display: 'flex', flexDirection: 'column', gap: '0.75rem' },
   option: {
     display: 'flex', alignItems: 'center', gap: '1rem', padding: '1rem',

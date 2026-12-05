@@ -9,7 +9,7 @@ import { calcAttendance } from '../data/attendanceUtils';
 import { getClosedDays } from '../services/calendarOverrideService';
 import { doc, getDoc } from 'firebase/firestore';
 import { db, sendEmailLink } from '../firebase';
-import { Users, Activity, Settings, Search, ShieldAlert, ShieldCheck, User, Users as UsersIcon, Clock, BarChart2, GitMerge, AlertTriangle, Check, FileText, CheckCircle, XCircle, Trash2, GraduationCap, Plus, KeyRound, BookOpen, Mail, MailCheck, FlaskConical, Download, ClipboardList, Beaker, X, Save, ToggleLeft, ToggleRight, ChevronDown, ChevronUp, Megaphone, Send, Star, Sparkles, AlertCircle, Flag, Target, UserPlus, Copy, Eye, EyeOff, RefreshCw, FilePlus, UploadCloud, Bot, Globe } from 'lucide-react';
+import { Users, Activity, Settings, Search, ShieldAlert, ShieldCheck, User, Users as UsersIcon, Clock, BarChart2, GitMerge, AlertTriangle, Check, FileText, FileJson, CheckCircle, XCircle, Trash2, GraduationCap, Plus, KeyRound, BookOpen, Mail, MailCheck, FlaskConical, Download, ClipboardList, Beaker, X, Save, ToggleLeft, ToggleRight, ChevronDown, ChevronUp, Megaphone, Send, Star, Sparkles, AlertCircle, Flag, Target, UserPlus, Copy, Eye, EyeOff, RefreshCw, FilePlus, UploadCloud, Bot, Globe } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -70,6 +70,7 @@ const TABS = [
   { id: 'pages',             label: 'Page Creation',      Icon: FilePlus },
   { id: 'customTests',       label: 'Custom Tests',       Icon: Target },
   { id: 'aichat',            label: 'AI Chat Config',     Icon: Bot },
+  { id: 'jsonQuizStudio',    label: 'JSON Quiz Studio',   Icon: FileJson },
 ];
 
 const ROLE_STYLE = {
@@ -2145,6 +2146,20 @@ export default function AdminServicesPage() {
         { tab === 'pages'             && <PageCreationTab /> }
         { tab === 'customTests'       && <CustomTestsTab /> }
         { tab === 'aichat'            && <AiChatConfigTab /> }
+        { tab === 'jsonQuizStudio'    && (
+          <div style={{ maxWidth: 520 }}>
+            <p className="as-muted" style={{ marginBottom: '1.25rem' }}>
+              Paste or load a Study Room quiz JSON, view and edit every question inline, attach public or Cloudinary images (upload, drag &amp; drop, or Ctrl+V), download the updated JSON, or save it to the shared Library.
+            </p>
+            <button
+              className="auth-btn primary"
+              onClick={() => navigate('/json-quiz-studio')}
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+            >
+              <FileJson size={16} /> Open JSON Quiz Studio
+            </button>
+          </div>
+        )}
         { tab === 'accountRecovery'   && isOwner8102783645 && <AccountRecoveryTab /> }
       </div>
     </div>
