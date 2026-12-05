@@ -4,7 +4,7 @@
  * Auto-scrolls to latest message, supports Enter-to-send.
  */
 
-import { memo, useRef, useEffect, useState, useCallback } from 'react';
+import { memo, useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
 import { Send, Pin, X, Smile, Reply } from 'lucide-react';
 
 const QUICK_EMOJIS = ['👍', '🔥', '😂', '❤️', '👏', '🎉', '🤔', '💯', '✅', '🙏'];
@@ -158,6 +158,7 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
   const bottomRef               = useRef(null);
   const chatBodyRef             = useRef(null);
   const inputRef                = useRef(null);
+  const hasInitialScrolledRef   = useRef(false);
   const [autoScroll, setAutoScroll] = useState(true);
 
   // Refresh typing heartbeat every 4s while cursor is in the input box
@@ -184,8 +185,17 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
     m => m.phone !== currentUserPhone && m.isTyping && (now - (m.typingAt || 0)) < 10_000
   );
 
-  // Auto-scroll when messages arrive, but only if user hasn't scrolled up
-  useEffect(() => {
+  // Jump straight to latest message on mount/initial load (no visible scroll animation),
+  // and smoothly scroll only when subsequent messages arrive while near the bottom.
+  useLayoutEffect(() => {
+    if (!chatBodyRef.current) return;
+    if (!hasInitialScrolledRef.current) {
+      chatBodyRef.current.scrollTop = chatBodyRef.current.scrollHeight;
+      if (messages.length > 0) {
+        hasInitialScrolledRef.current = true;
+      }
+      return;
+    }
     if (autoScroll) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
