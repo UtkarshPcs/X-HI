@@ -806,7 +806,7 @@ export default function LiveQuizPlayer({
     effectiveSelectedOption = optimisticOption !== null ? optimisticOption : mySelectedOption;
   }
 
-  // On reveal, evaluate subjective answers via Groq AI
+  // On reveal, evaluate subjective answers via Smart Solver
   const currentSubjEvalKey = `${quizState.quizId}_${currentQuestionIndex}`;
   const currentSubjEval = subjectiveEvalCache[currentSubjEvalKey] || null;
 
@@ -841,7 +841,7 @@ export default function LiveQuizPlayer({
           ...prev,
           [currentSubjEvalKey]: {
             status: 'error',
-            error: err?.message || 'Failed to evaluate answer with Groq AI.',
+            error: err?.message || 'Failed to evaluate answer with Smart Solver.',
           },
         }));
       });
@@ -1191,7 +1191,7 @@ export default function LiveQuizPlayer({
                   background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.3)',
                   color: '#fbbf24', fontSize: '0.88rem', fontWeight: 600,
                 }}>
-                  Answer submitted & locked. Groq AI will evaluate your points when the timer ends…
+                  Answer submitted & locked. Smart Solver will evaluate your points when the timer ends…
                 </div>
               )}
 
@@ -1207,7 +1207,7 @@ export default function LiveQuizPlayer({
                         display: 'flex', alignItems: 'center', gap: '0.6rem',
                       }}>
                         <RefreshCw size={16} className="spin" />
-                        <span>Groq AI is checking your answer point-by-point…</span>
+                        <span>Smart Solver is checking your answer point-by-point…</span>
                       </div>
                     ) : currentSubjEval.status === 'error' ? (
                       <div style={{
@@ -1296,7 +1296,7 @@ export default function LiveQuizPlayer({
 
                         {currentSubjEval.feedback && (
                           <div style={{ fontSize: '0.85rem', color: 'rgba(255,255,255,0.78)', fontStyle: 'italic' }}>
-                            AI Examiner: {currentSubjEval.feedback}
+                            Smart Solver: {currentSubjEval.feedback}
                           </div>
                         )}
                       </div>
