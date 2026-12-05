@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import DiagramRenderer from '../DiagramRenderer';
 import remarkGfm from 'remark-gfm';
@@ -6,10 +6,10 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { formatMath } from '../../utils/formatMath';
-import { Clock, Trophy, ChevronRight, CheckCircle, XCircle, Zap, TrendingUp, TrendingDown, Minus, Crown, BookOpen, Hash, Users, ListOrdered, RefreshCw, Star, Bookmark, Sparkles, ChevronUp, ChevronDown, Download } from 'lucide-react';
+import { Clock, Trophy, ChevronRight, CheckCircle, XCircle, Zap, TrendingUp, TrendingDown, Minus, Crown, BookOpen, Hash, Users, ListOrdered, RefreshCw, Star, Bookmark, Sparkles, ChevronUp, ChevronDown, Download, Mic, Square, FlaskConical } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { addBookmark, removeBookmark, checkIsBookmarked } from '../../services/starBatchBookmarkService';
-import { generateQuizExplanation } from '../../services/llmService';
+import { generateQuizExplanation, transcribeAudio, evaluateSubjectiveAnswer } from '../../services/llmService';
 
 // ── Medal / rank helpers ─────────────────────────────────────────────────────
 const RANK_MEDALS = ['🥇', '🥈', '🥉'];
@@ -458,6 +458,7 @@ export default function LiveQuizPlayer({
   const { status, currentQuestionIndex, questions, quizMode } = quizState;
   const currentQuestion = questions[currentQuestionIndex];
   const isNumericQuestion = currentQuestion?.type === 'numeric';
+  const isSubjectiveQuestion = currentQuestion?.type === 'subjective';
   const currentTimeLimit = Number(currentQuestion?.time) > 0
     ? Number(currentQuestion.time)
     : (quizState.timePerQuestion || 30);
@@ -489,6 +490,14 @@ export default function LiveQuizPlayer({
   const [optimisticForQ, setOptimisticForQ] = useState(null);
   const [numericInput, setNumericInput] = useState('');
   const [numericError, setNumericError] = useState('');
+  const [subjectiveInput, setSubjectiveInput] = useState('');
+  const [subjectiveError, setSubjectiveError] = useState('');
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const mediaStreamRef = useRef(null);
+  const [subjectiveEvalCache, setSubjectiveEvalCache] = useState({});
 
   // Bookmark state
   const [bookmarking, setBookmarking] = useState(false);
@@ -502,10 +511,16 @@ export default function LiveQuizPlayer({
       if (!explanationCache[currentQuestionIndex]) {
          setExplanationCache(prev => ({ ...prev, [currentQuestionIndex]: { status: 'loading', text: '' } }));
          
+         const explainOptions = isSubjectiveQuestion
+           ? [(currentQuestion.answerPoints || []).map((pt, i) => `${i + 1}. ${pt}`).join('\n')]
+           : isNumericQuestion
+             ? [`Correct Answer: ${currentQuestion.correctAnswer}`]
+             : currentQuestion.options;
+
          generateQuizExplanation(
             currentQuestion.text, 
-            isNumericQuestion ? [`Correct Answer: ${currentQuestion.correctAnswer}`] : currentQuestion.options, 
-            isNumericQuestion ? 0 : currentQuestion.correctOptionIndex
+            explainOptions, 
+            (isNumericQuestion || isSubjectiveQuestion) ? 0 : currentQuestion.correctOptionIndex
          ).then(explanation => {
             setExplanationCache(prev => ({ 
                ...prev, 
@@ -567,9 +582,77 @@ export default function LiveQuizPlayer({
       setOptimisticOption(null);
       setNumericInput('');
       setNumericError('');
+      setSubjectiveInput('');
+      setSubjectiveError('');
+      setIsTranscribing(false);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        try { mediaRecorderRef.current.stop(); } catch (_) {}
+      }
+      setIsRecording(false);
       setOptimisticForQ(qKey);
     }
   }, [currentQuestionIndex, quizState.quizId, optimisticForQ]);
+
+  useEffect(() => {
+    return () => {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach(t => t.stop());
+      }
+    };
+  }, []);
+
+  const stopVoiceRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+    }
+  };
+
+  const startVoiceRecording = async () => {
+    if (isRecording || isTranscribing || effectiveSelectedOption !== null) return;
+    setSubjectiveError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        audioChunksRef.current = [];
+        stream.getTracks().forEach(track => track.stop());
+        mediaStreamRef.current = null;
+        if (audioBlob.size === 0) return;
+
+        setIsTranscribing(true);
+        try {
+          const text = await transcribeAudio(audioBlob);
+          const cleanText = String(text || '').trim();
+          if (cleanText) {
+            setSubjectiveInput(prev => (prev.trim() ? `${prev.trim()} ${cleanText}` : cleanText));
+          }
+        } catch (err) {
+          console.error('Voice transcription failed:', err);
+          setSubjectiveError(err?.message || 'Failed to transcribe voice. Please try typing or record again.');
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      recorder.start();
+      setIsRecording(true);
+    } catch (err) {
+      console.error('Microphone access error:', err);
+      setSubjectiveError('Could not access microphone. Please grant microphone permission.');
+    }
+  };
 
   // Merge: use server-confirmed answer if available, otherwise use optimistic
   let effectiveSelectedOption = null;
@@ -583,15 +666,66 @@ export default function LiveQuizPlayer({
     effectiveSelectedOption = optimisticOption !== null ? optimisticOption : mySelectedOption;
   }
 
+  // On reveal, evaluate subjective answers via Groq AI
+  const currentSubjEvalKey = `${quizState.quizId}_${currentQuestionIndex}`;
+  const currentSubjEval = subjectiveEvalCache[currentSubjEvalKey] || null;
+
+  useEffect(() => {
+    if (status !== 'revealing' || !isSubjectiveQuestion || !currentQuestion) return;
+    const trimmedAns = effectiveSelectedOption !== null && effectiveSelectedOption !== undefined
+      ? String(effectiveSelectedOption).trim()
+      : '';
+    if (!trimmedAns) return;
+    if (subjectiveEvalCache[currentSubjEvalKey]) return;
+
+    setSubjectiveEvalCache(prev => ({
+      ...prev,
+      [currentSubjEvalKey]: { status: 'loading' },
+    }));
+
+    evaluateSubjectiveAnswer(
+      currentQuestion.text,
+      currentQuestion.answerPoints || [],
+      currentQuestion.marks,
+      trimmedAns
+    )
+      .then(result => {
+        setSubjectiveEvalCache(prev => ({
+          ...prev,
+          [currentSubjEvalKey]: { status: 'done', ...result },
+        }));
+      })
+      .catch(err => {
+        console.error('Subjective evaluation failed:', err);
+        setSubjectiveEvalCache(prev => ({
+          ...prev,
+          [currentSubjEvalKey]: {
+            status: 'error',
+            error: err?.message || 'Failed to evaluate answer with Groq AI.',
+          },
+        }));
+      });
+  }, [status, isSubjectiveQuestion, currentQuestion, effectiveSelectedOption, currentSubjEvalKey, subjectiveEvalCache]);
+
   // On reveal, calculate scores if not calculated yet
   const [scoreCalculatedForQ, setScoreCalculatedForQ] = useState(-1);
 
   useEffect(() => {
     if (status === 'revealing' && currentQuestionIndex !== scoreCalculatedForQ) {
       if (effectiveSelectedOption !== null && effectiveSelectedOption !== undefined) {
-        const isCorrect = isNumericQuestion
-          ? Number(String(effectiveSelectedOption).trim()) === Number(currentQuestion.correctAnswer)
-          : effectiveSelectedOption === currentQuestion.correctOptionIndex;
+        if (isSubjectiveQuestion) {
+          if (!currentSubjEval || currentSubjEval.status === 'loading') return;
+          if (currentSubjEval.status === 'error') {
+            setScoreCalculatedForQ(currentQuestionIndex);
+            return;
+          }
+        }
+
+        const isCorrect = isSubjectiveQuestion
+          ? Boolean(currentSubjEval?.isCorrect)
+          : isNumericQuestion
+            ? Number(String(effectiveSelectedOption).trim()) === Number(currentQuestion.correctAnswer)
+            : effectiveSelectedOption === currentQuestion.correctOptionIndex;
         const myData = scores.find(s => s.id === currentUser.phone) || { score: 0, correctCount: 0, wrongCount: 0, totalTime: 0, scoredIndices: [] };
         
         if (!myData.scoredIndices?.includes(currentQuestionIndex)) {
@@ -607,7 +741,7 @@ export default function LiveQuizPlayer({
       }
       setScoreCalculatedForQ(currentQuestionIndex);
     }
-  }, [status, currentQuestionIndex, effectiveSelectedOption, currentQuestion, isNumericQuestion, scores, currentUser, updateMyScore, scoreCalculatedForQ, currentTimeLimit, timeRemaining]);
+  }, [status, currentQuestionIndex, effectiveSelectedOption, currentQuestion, isNumericQuestion, isSubjectiveQuestion, currentSubjEval, scores, currentUser, updateMyScore, scoreCalculatedForQ, currentTimeLimit, timeRemaining]);
 
   // Anti-cheating logic: Prevent screenshots by obscuring when tab loses focus, and block typical screenshot shortcuts
   const [isObscured, setIsObscured] = useState(false);
@@ -653,6 +787,7 @@ export default function LiveQuizPlayer({
         quizState={quizState}
         answers={answers}
         explanationCache={explanationCache}
+        subjectiveEvalCache={subjectiveEvalCache}
       />
     );
   }
@@ -771,6 +906,19 @@ export default function LiveQuizPlayer({
       ) : (
         <div style={styles.qCard}>
           {/* Question Header & Bookmark */}
+          {isSubjectiveQuestion && (
+            <div style={{
+              display: 'inline-flex', alignItems: 'center', gap: '0.45rem',
+              padding: '0.3rem 0.7rem', borderRadius: '999px', marginBottom: '0.9rem',
+              background: 'rgba(139,92,246,0.14)', border: '1px solid rgba(139,92,246,0.35)',
+              color: '#c4b5fd', fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.03em',
+            }}>
+              <FlaskConical size={13} color="#a78bfa" />
+              <span>EXPERIMENTAL</span>
+              <span style={{ opacity: 0.5 }}>•</span>
+              <span>Subjective ({currentQuestion.marks || currentQuestion.answerPoints?.length || 1} Marks)</span>
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem' }}>
             <div className="markdown-body custom-md" style={{ flex: 1, color: '#fff', fontSize: '1.1rem' }}>
               <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
@@ -795,8 +943,237 @@ export default function LiveQuizPlayer({
             </button>
           </div>
 
-          {/* Options OR Numeric Subjective Input */}
-          {isNumericQuestion ? (
+          {/* Options OR Numeric / Subjective Input */}
+          {isSubjectiveQuestion ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+              {status === 'active' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (effectiveSelectedOption !== null) return;
+                    const trimmed = subjectiveInput.trim();
+                    if (!trimmed) {
+                      setSubjectiveError('Please type or dictate your answer before submitting.');
+                      return;
+                    }
+                    setSubjectiveError('');
+                    if (isRecording) stopVoiceRecording();
+                    setOptimisticOption(trimmed);
+                    setOptimisticForQ(currentQuestionIndex);
+                    submitAnswer(currentQuestionIndex, trimmed);
+                  }}
+                  style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}
+                >
+                  <textarea
+                    rows={5}
+                    placeholder="Write your answer in points or paragraphs, or use Voice Mode below to dictate…"
+                    value={effectiveSelectedOption !== null ? String(effectiveSelectedOption) : subjectiveInput}
+                    disabled={effectiveSelectedOption !== null || isTranscribing}
+                    onChange={(e) => {
+                      setSubjectiveInput(e.target.value);
+                      setSubjectiveError('');
+                    }}
+                    style={{
+                      width: '100%', padding: '0.9rem 1rem', borderRadius: '12px',
+                      border: '1px solid rgba(255,255,255,0.18)',
+                      background: 'rgba(255,255,255,0.06)', color: '#fff',
+                      fontSize: '0.98rem', lineHeight: 1.55, outline: 'none',
+                      resize: 'vertical', fontFamily: 'inherit', boxSizing: 'border-box',
+                    }}
+                  />
+
+                  <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <button
+                      type="button"
+                      disabled={effectiveSelectedOption !== null || isTranscribing}
+                      onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
+                      style={{
+                        display: 'inline-flex', alignItems: 'center', gap: '0.45rem',
+                        padding: '0.75rem 1.05rem', borderRadius: '10px', cursor: 'pointer',
+                        fontWeight: 700, fontSize: '0.88rem',
+                        background: isRecording ? 'rgba(239,68,68,0.18)' : 'rgba(139,92,246,0.16)',
+                        border: `1px solid ${isRecording ? 'rgba(239,68,68,0.5)' : 'rgba(139,92,246,0.4)'}`,
+                        color: isRecording ? '#fca5a5' : '#c4b5fd',
+                        opacity: (effectiveSelectedOption !== null || isTranscribing) ? 0.5 : 1,
+                      }}
+                    >
+                      {isTranscribing ? (
+                        <>
+                          <RefreshCw size={15} className="spin" />
+                          <span>Transcribing with Groq…</span>
+                        </>
+                      ) : isRecording ? (
+                        <>
+                          <Square size={14} fill="#ef4444" color="#ef4444" />
+                          <span>Stop Voice Recording</span>
+                        </>
+                      ) : (
+                        <>
+                          <Mic size={15} />
+                          <span>Voice Mode (Groq STT)</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="submit"
+                      className="auth-btn primary"
+                      disabled={effectiveSelectedOption !== null || isTranscribing || isRecording}
+                      style={{ padding: '0.8rem 1.35rem', borderRadius: '10px', fontWeight: 700 }}
+                    >
+                      {effectiveSelectedOption !== null ? 'Locked ✓' : 'Submit Answer'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {subjectiveError && (
+                <div style={{ color: '#ef4444', fontSize: '0.84rem', fontWeight: 500 }}>
+                  {subjectiveError}
+                </div>
+              )}
+
+              {status === 'active' && effectiveSelectedOption !== null && (
+                <div style={{
+                  padding: '0.8rem 1rem', borderRadius: '10px',
+                  background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.3)',
+                  color: '#fbbf24', fontSize: '0.88rem', fontWeight: 600,
+                }}>
+                  Answer submitted & locked. Groq AI will evaluate your points when the timer ends…
+                </div>
+              )}
+
+              {status === 'revealing' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  {/* AI Evaluation Result */}
+                  {effectiveSelectedOption !== null && String(effectiveSelectedOption).trim() !== '' ? (
+                    currentSubjEval?.status === 'loading' || !currentSubjEval ? (
+                      <div style={{
+                        padding: '0.95rem 1rem', borderRadius: '10px',
+                        background: 'rgba(139,92,246,0.1)', border: '1px solid rgba(139,92,246,0.3)',
+                        color: '#c4b5fd', fontSize: '0.9rem', fontWeight: 600,
+                        display: 'flex', alignItems: 'center', gap: '0.6rem',
+                      }}>
+                        <RefreshCw size={16} className="spin" />
+                        <span>Groq AI is checking your answer point-by-point…</span>
+                      </div>
+                    ) : currentSubjEval.status === 'error' ? (
+                      <div style={{
+                        padding: '0.9rem 1rem', borderRadius: '10px',
+                        background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)',
+                        color: '#fca5a5', fontSize: '0.88rem',
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem',
+                      }}>
+                        <span>{currentSubjEval.error}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubjectiveEvalCache(prev => {
+                              const next = { ...prev };
+                              delete next[currentSubjEvalKey];
+                              return next;
+                            });
+                          }}
+                          style={{
+                            padding: '0.4rem 0.75rem', borderRadius: '8px', cursor: 'pointer',
+                            background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)',
+                            color: '#fff', fontSize: '0.8rem', fontWeight: 600,
+                          }}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{
+                        padding: '1rem', borderRadius: '12px',
+                        background: currentSubjEval.isCorrect ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',
+                        border: `1px solid ${currentSubjEval.isCorrect ? 'rgba(16,185,129,0.35)' : 'rgba(239,68,68,0.35)'}`,
+                        display: 'flex', flexDirection: 'column', gap: '0.75rem',
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <div style={{
+                            display: 'flex', alignItems: 'center', gap: '0.45rem',
+                            color: currentSubjEval.isCorrect ? '#34d399' : '#f87171',
+                            fontWeight: 700, fontSize: '0.98rem',
+                          }}>
+                            {currentSubjEval.isCorrect ? <CheckCircle size={18} /> : <XCircle size={18} />}
+                            <span>{currentSubjEval.isCorrect ? 'Marked: True (Correct)' : 'Marked: False (Incorrect)'}</span>
+                          </div>
+                          <span style={{
+                            padding: '0.25rem 0.65rem', borderRadius: '999px',
+                            background: 'rgba(255,255,255,0.08)', color: '#fff',
+                            fontSize: '0.84rem', fontWeight: 700,
+                          }}>
+                            Score: {currentSubjEval.marksAwarded} / {currentSubjEval.maxMarks} Marks
+                          </span>
+                        </div>
+
+                        <div style={{
+                          padding: '0.65rem 0.85rem', borderRadius: '8px',
+                          background: 'rgba(0,0,0,0.22)', color: 'rgba(255,255,255,0.88)',
+                          fontSize: '0.88rem', lineHeight: 1.5,
+                        }}>
+                          <strong style={{ color: 'rgba(255,255,255,0.65)' }}>Your Answer: </strong>
+                          {String(effectiveSelectedOption)}
+                        </div>
+
+                        {Array.isArray(currentSubjEval.pointResults) && currentSubjEval.pointResults.length > 0 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                            {currentSubjEval.pointResults.map((pr, pIdx) => (
+                              <div key={pIdx} style={{
+                                display: 'flex', alignItems: 'flex-start', gap: '0.5rem',
+                                padding: '0.5rem 0.7rem', borderRadius: '8px',
+                                background: pr.matched ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.07)',
+                                fontSize: '0.85rem', lineHeight: 1.45,
+                              }}>
+                                <span style={{ color: pr.matched ? '#34d399' : '#f87171', fontWeight: 700, flexShrink: 0 }}>
+                                  {pr.matched ? '✓' : '✗'}
+                                </span>
+                                <div style={{ color: 'rgba(255,255,255,0.9)' }}>
+                                  <div>{pr.point}</div>
+                                  {pr.reason && (
+                                    <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.55)', marginTop: '0.15rem' }}>
+                                      {pr.reason}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {currentSubjEval.feedback && (
+                          <div style={{ fontSize: '0.85rem', color: 'rgba(255,255,255,0.78)', fontStyle: 'italic' }}>
+                            AI Examiner: {currentSubjEval.feedback}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  ) : (
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>
+                      You did not submit an answer for this question.
+                    </div>
+                  )}
+
+                  {/* Official Marking Points */}
+                  <div style={{
+                    padding: '0.9rem 1rem', borderRadius: '10px',
+                    background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.28)',
+                    display: 'flex', flexDirection: 'column', gap: '0.45rem',
+                  }}>
+                    <div style={{ color: '#10b981', fontSize: '0.88rem', fontWeight: 700 }}>
+                      Official Answer Points ({currentQuestion.marks || currentQuestion.answerPoints?.length || 1} Marks):
+                    </div>
+                    <ul style={{ margin: 0, paddingLeft: '1.2rem', color: 'rgba(255,255,255,0.9)', fontSize: '0.88rem', lineHeight: 1.55 }}>
+                      {(currentQuestion.answerPoints || []).map((pt, pIdx) => (
+                        <li key={pIdx}>{pt}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : isNumericQuestion ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
               {status === 'active' && (
                 <form
@@ -1004,7 +1381,7 @@ export default function LiveQuizPlayer({
 // ── Final Report Card ────────────────────────────────────────────────────────
 import { recordGlobalQuizResult } from '../../services/globalQuizLeaderboardService';
 
-function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, currentUserName, quizState, answers = [], explanationCache = {} }) {
+function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, currentUserName, quizState, answers = [], explanationCache = {}, subjectiveEvalCache = {} }) {
   const sorted = computeDenseRanks(scores);
   const winner = sorted[0];
 
@@ -1027,9 +1404,13 @@ function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, cu
         : answers.find(a => a.id === `q_${idx}_${currentUserPhone}`);
       if (!ans || ans.optionIndex === null || ans.optionIndex === undefined) return;
       const isNumeric = q.type === 'numeric';
-      const isCorrect = isNumeric
-        ? Number(String(ans.optionIndex).trim()) === Number(q.correctAnswer)
-        : ans.optionIndex === q.correctOptionIndex;
+      const isSubjective = q.type === 'subjective';
+      const subjEval = isSubjective ? subjectiveEvalCache?.[`${quizState?.quizId}_${idx}`] : null;
+      const isCorrect = isSubjective
+        ? Boolean(subjEval?.isCorrect)
+        : isNumeric
+          ? Number(String(ans.optionIndex).trim()) === Number(q.correctAnswer)
+          : ans.optionIndex === q.correctOptionIndex;
       if (!isCorrect) {
         list.push({
           qNumber: idx + 1,
@@ -1089,7 +1470,13 @@ function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, cu
       writeWrapped(`Q${qNumber}. ${question.text}`, 11, 'bold', [15, 23, 42], 5.4);
       y += 1;
 
-      if (question.type === 'numeric') {
+      if (question.type === 'subjective') {
+        writeWrapped(`Your Answer: ${userAnswer}`, 9.8, 'bold', [220, 38, 38], 5);
+        writeWrapped(`Expected Answer Points:`, 9.8, 'bold', [16, 185, 129], 5);
+        (question.answerPoints || []).forEach((pt, ptIdx) => {
+          writeWrapped(`   ${ptIdx + 1}. ${pt}`, 9.4, 'normal', [51, 65, 85], 4.8);
+        });
+      } else if (question.type === 'numeric') {
         writeWrapped(`Your Answer: ${userAnswer}`, 10, 'bold', [220, 38, 38], 5);
         writeWrapped(`Correct Answer: ${question.correctAnswer}`, 10, 'bold', [16, 185, 129], 5);
       } else {

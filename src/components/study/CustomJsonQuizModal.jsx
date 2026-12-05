@@ -28,6 +28,19 @@ const JSON_TEMPLATE = {
       topic: 'Discriminant',
       difficulty: 'Medium',
     },
+    {
+      type: 'subjective',
+      text: 'State three properties of magnetic field lines.',
+      marks: 3,
+      answerPoints: [
+        'They emerge from the north pole and merge at the south pole outside the magnet.',
+        'They form closed continuous curves.',
+        'Two magnetic field lines never intersect each other.',
+      ],
+      time: 180,
+      topic: 'Magnetic Field Lines',
+      difficulty: 'Medium',
+    },
   ],
 };
 
@@ -44,7 +57,7 @@ Field-by-Field Explanation:
 - "difficulty" (string, optional): Overall difficulty ("Easy", "Medium", "Hard", or "Mixed").
 - "questions" (array, REQUIRED): List of question objects.
   Inside each question object:
-  - "type" (string, optional, default "mcq"): Either "mcq" (4 options) or "numeric" (number-only subjective answer).
+  - "type" (string, optional, default "mcq"): "mcq" (4 options), "numeric" (number-only answer), or "subjective" (pointer-based written/voice answer checked by AI).
   - "text" (string, REQUIRED): The question text. Use $...$ for inline LaTeX math if needed.
   - "time" (number, optional, default 30): Fixed time limit in SECONDS for this specific question (5 to 3600, e.g., 30, 60, 120, or 600 for long problems).
   - "topic" (string, optional): Sub-topic name.
@@ -55,7 +68,11 @@ Field-by-Field Explanation:
   - "correctOptionIndex" (integer, REQUIRED): 0-based index (0, 1, 2, or 3) of the correct option.
 
   If "type" is "numeric":
-  - "correctAnswer" (number, REQUIRED): The exact numeric answer (e.g., 99, -4, 3.5). Numbers only — no units or text.`;
+  - "correctAnswer" (number, REQUIRED): The exact numeric answer (e.g., 99, -4, 3.5). Numbers only — no units or text.
+
+  If "type" is "subjective":
+  - "answerPoints" (array of strings, REQUIRED): Clear, concise marking-scheme pointers (e.g., 3 bullet points for a 3-mark question). Each string should represent one distinct gradable point.
+  - "marks" (number, optional, defaults to answerPoints.length): Total marks for the question (e.g., 2, 3, or 5).`;
 
 function getLineColFromOffset(text, offset) {
   const safeOffset = Math.max(0, Math.min(offset, text.length));
@@ -170,9 +187,9 @@ function parseAndValidateQuizJson(rawText) {
     }
 
     const qType = q.type === undefined ? 'mcq' : String(q.type).trim().toLowerCase();
-    if (qType !== 'mcq' && qType !== 'numeric') {
+    if (qType !== 'mcq' && qType !== 'numeric' && qType !== 'subjective') {
       return {
-        error: formatLineError(cleaned, i, 'type', `Invalid "type" ("${q.type}"). Must be "mcq" or "numeric".`),
+        error: formatLineError(cleaned, i, 'type', `Invalid "type" ("${q.type}"). Must be "mcq", "numeric", or "subjective".`),
         parsed: null,
       };
     }
@@ -202,7 +219,50 @@ function parseAndValidateQuizJson(rawText) {
       qTime = Math.round(parsedTime);
     }
 
-    if (qType === 'numeric') {
+    if (qType === 'subjective') {
+      const rawPoints = q.answerPoints ?? q.points ?? q.correctAnswer;
+      let cleanPoints = [];
+      if (Array.isArray(rawPoints)) {
+        cleanPoints = rawPoints
+          .map(p => (typeof p === 'string' || typeof p === 'number') ? String(p).trim() : '')
+          .filter(Boolean);
+      } else if (typeof rawPoints === 'string' && rawPoints.trim()) {
+        cleanPoints = rawPoints
+          .split(/\r?\n/)
+          .map(line => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+          .filter(Boolean);
+      }
+
+      if (cleanPoints.length === 0) {
+        return {
+          error: formatLineError(cleaned, i, 'answerPoints', 'Subjective question must have a non-empty "answerPoints" array of marking points.'),
+          parsed: null,
+        };
+      }
+
+      let qMarks = cleanPoints.length;
+      if (q.marks !== undefined && q.marks !== null && q.marks !== '') {
+        const parsedMarks = Number(q.marks);
+        if (!Number.isFinite(parsedMarks) || parsedMarks <= 0 || parsedMarks > 20) {
+          return {
+            error: formatLineError(cleaned, i, 'marks', `Invalid "marks" (${q.marks}). Must be a positive number between 1 and 20.`),
+            parsed: null,
+          };
+        }
+        qMarks = parsedMarks;
+      }
+
+      normalizedQuestions.push({
+        type: 'subjective',
+        text: qText,
+        answerPoints: cleanPoints,
+        marks: qMarks,
+        time: qTime,
+        topic: typeof q.topic === 'string' ? q.topic.trim() : '',
+        difficulty: typeof q.difficulty === 'string' && q.difficulty.trim() ? q.difficulty.trim() : 'Medium',
+        originalIndex: i,
+      });
+    } else if (qType === 'numeric') {
       const rawAns = q.correctAnswer;
       const ansStr = rawAns === undefined || rawAns === null ? '' : String(rawAns).trim();
       if (!ansStr || !/^-?\d+(\.\d+)?$/.test(ansStr)) {
@@ -479,7 +539,8 @@ export default function CustomJsonQuizModal({ onClose, onStart, onlineMembers, c
                   Ready: <strong>{parsed.questions.length}</strong> question{parsed.questions.length === 1 ? '' : 's'} loaded
                   {parsed.title ? ` (${parsed.title})` : ''} —{' '}
                   {parsed.questions.filter(q => q.type === 'mcq').length} MCQ,{' '}
-                  {parsed.questions.filter(q => q.type === 'numeric').length} Numeric.
+                  {parsed.questions.filter(q => q.type === 'numeric').length} Numeric,{' '}
+                  {parsed.questions.filter(q => q.type === 'subjective').length} Subjective.
                 </span>
               </div>
             )}

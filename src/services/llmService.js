@@ -189,6 +189,7 @@ export async function transcribeAudio(audioBlob) {
   const formData = new FormData();
   formData.append('file', audioBlob, 'audio.webm');
   formData.append('model', 'whisper-large-v3-turbo');
+  formData.append('temperature', '0');
 
   const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
     method: 'POST',
@@ -356,6 +357,88 @@ CRITICAL: Return ONLY valid JSON. No markdown formatting, no comments.`;
     console.error("Failed to parse report JSON:", e);
     return null;
   }
+}
+
+export async function evaluateSubjectiveAnswer(questionText, answerPoints = [], marks = null, userAnswer = '') {
+  const cleanPoints = Array.isArray(answerPoints)
+    ? answerPoints.map(p => String(p).trim()).filter(Boolean)
+    : [];
+  const maxMarks = Number(marks) > 0 ? Number(marks) : Math.max(1, cleanPoints.length);
+  const trimmedAnswer = String(userAnswer || '').trim();
+
+  if (!trimmedAnswer) {
+    return {
+      pointResults: cleanPoints.map(point => ({ point, matched: false, reason: 'No answer submitted.' })),
+      marksAwarded: 0,
+      maxMarks,
+      isCorrect: false,
+      feedback: 'No answer was submitted.',
+    };
+  }
+
+  const numberedPoints = cleanPoints.map((pt, idx) => `${idx + 1}. ${pt}`).join('\n');
+
+  const systemPrompt = `You are a genuine, fair, and student-friendly academic examiner grading a subjective answer.
+
+Your job is to compare the student's answer against the official marking points.
+
+GRADING RULES (VERY IMPORTANT):
+1. Check each expected marking point individually against the student's answer.
+2. Judge by conceptual accuracy and meaning — NOT exact wording, grammar, or voice-transcription quirks (e.g., minor spelling/punctuation errors from speech-to-text should be forgiven if the concept is clearly right).
+3. Be genuine and marks-giving: if the student's answer accurately conveys a marking point (even in their own words or concisely), mark that point as matched: true.
+4. Do NOT award a point if the student's answer is completely off-topic, factually wrong on that point, or does not mention that concept at all.
+5. "marksAwarded" should reflect how many points were accurately covered, scaled out of ${maxMarks} marks (if ${cleanPoints.length} points = ${maxMarks} marks, 1 mark per matched point; otherwise proportional, rounded to nearest 0.5).
+6. Return STRICT JSON only in this exact format:
+{
+  "pointResults": [
+    { "point": "exact point text", "matched": true, "reason": "short 1-sentence reason" }
+  ],
+  "marksAwarded": 2,
+  "maxMarks": ${maxMarks},
+  "feedback": "1-2 sentences of genuine, encouraging examiner feedback."
+}`;
+
+  const userPrompt = `Question (${maxMarks} Marks):
+${questionText}
+
+Official Answer Points (${cleanPoints.length} points):
+${numberedPoints}
+
+Student's Answer:
+${trimmedAnswer}`;
+
+  const rawOutput = await callLLM(systemPrompt, userPrompt, 'json');
+  const cleanJson = rawOutput.replace(/```json/gi, '').replace(/```/g, '').trim();
+  const parsed = JSON.parse(cleanJson);
+
+  const rawResults = Array.isArray(parsed.pointResults) ? parsed.pointResults : [];
+  const pointResults = cleanPoints.map((pt, idx) => {
+    const r = rawResults[idx] || {};
+    return {
+      point: pt,
+      matched: Boolean(r.matched),
+      reason: typeof r.reason === 'string' ? r.reason.trim() : '',
+    };
+  });
+
+  const matchedCount = pointResults.filter(p => p.matched).length;
+  const computedMarks = cleanPoints.length > 0
+    ? Math.round(((matchedCount / cleanPoints.length) * maxMarks) * 2) / 2
+    : 0;
+  const marksAwarded = Math.min(maxMarks, Math.max(0, computedMarks));
+
+  // Marks-giving rule: if even a single point is present in the user's answer, mark as true; otherwise false.
+  const isCorrect = matchedCount >= 1;
+
+  return {
+    pointResults,
+    marksAwarded,
+    maxMarks,
+    isCorrect,
+    feedback: typeof parsed.feedback === 'string' && parsed.feedback.trim()
+      ? parsed.feedback.trim()
+      : (isCorrect ? 'Good effort! At least one key point was covered.' : 'None of the key marking points were covered.'),
+  };
 }
 
 export async function generateQuizExplanation(question, options, correctOptionIndex) {
