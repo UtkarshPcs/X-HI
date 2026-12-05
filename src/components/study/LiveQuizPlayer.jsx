@@ -841,7 +841,7 @@ export default function LiveQuizPlayer({
           ...prev,
           [currentSubjEvalKey]: {
             status: 'error',
-            error: err?.message || 'Failed to evaluate answer with Smart Solver.',
+            error: err?.message || 'Failed to evaluate answer with Smart Solver AI.',
           },
         }));
       });
@@ -870,10 +870,13 @@ export default function LiveQuizPlayer({
         
         if (!myData.scoredIndices?.includes(currentQuestionIndex)) {
           const newScoredIndices = [...(myData.scoredIndices || []), currentQuestionIndex];
+          const scoreDelta = isSubjectiveQuestion
+            ? (Number(currentSubjEval?.marksAwarded) || 0)
+            : (isCorrect ? 2 : -1);
           updateMyScore(
             isCorrect ? myData.correctCount + 1 : myData.correctCount,
             !isCorrect ? myData.wrongCount + 1 : myData.wrongCount,
-            isCorrect ? myData.score + 2 : myData.score - 1,
+            myData.score + scoreDelta,
             myData.totalTime + Math.max(0, currentTimeLimit - timeRemaining),
             newScoredIndices
           );
@@ -1191,7 +1194,7 @@ export default function LiveQuizPlayer({
                   background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.3)',
                   color: '#fbbf24', fontSize: '0.88rem', fontWeight: 600,
                 }}>
-                  Answer submitted & locked. Smart Solver will evaluate your points when the timer ends…
+                  Answer submitted & locked. Smart Solver AI will evaluate your points when the timer ends…
                 </div>
               )}
 
@@ -1207,7 +1210,7 @@ export default function LiveQuizPlayer({
                         display: 'flex', alignItems: 'center', gap: '0.6rem',
                       }}>
                         <RefreshCw size={16} className="spin" />
-                        <span>Smart Solver is checking your answer point-by-point…</span>
+                        <span>Smart Solver AI is checking your answer point-by-point…</span>
                       </div>
                     ) : currentSubjEval.status === 'error' ? (
                       <div style={{
@@ -1220,6 +1223,7 @@ export default function LiveQuizPlayer({
                         <button
                           type="button"
                           onClick={() => {
+                            setScoreCalculatedForQ(-1);
                             setSubjectiveEvalCache(prev => {
                               const next = { ...prev };
                               delete next[currentSubjEvalKey];
@@ -1296,7 +1300,7 @@ export default function LiveQuizPlayer({
 
                         {currentSubjEval.feedback && (
                           <div style={{ fontSize: '0.85rem', color: 'rgba(255,255,255,0.78)', fontStyle: 'italic' }}>
-                            Smart Solver: {currentSubjEval.feedback}
+                            Smart Solver AI: {currentSubjEval.feedback}
                           </div>
                         )}
                       </div>

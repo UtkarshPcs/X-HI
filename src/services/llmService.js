@@ -4,7 +4,7 @@ const MODEL_NAME = 'openai/gpt-oss-120b';
 
 async function callLLM(systemPrompt, userPrompt, responseFormat = 'text') {
   if (!AI_API_KEY) {
-    throw new Error("Groq API Key is missing. Please set GROQ_API_KEY in your local environment.");
+    throw new Error("Smart Solver AI API Key is missing. Please set GROQ_API_KEY in your local environment.");
   }
   
   const body = {
@@ -183,7 +183,7 @@ Do not output any other text besides the JSON.`;
 
 export async function transcribeAudio(audioBlob) {
   if (!AI_API_KEY) {
-    throw new Error("Groq API Key is missing. Please set GROQ_API_KEY in your local environment.");
+    throw new Error("Smart Solver AI API Key is missing. Please set GROQ_API_KEY in your local environment.");
   }
   
   const formData = new FormData();
