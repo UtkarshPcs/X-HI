@@ -529,6 +529,7 @@ export default function StudyRoomPage() {
           </div>
         ) : (
           <RoomChat
+            roomId={room.id}
             messages={messages}
             sending={sending}
             onSend={send}
@@ -778,6 +779,7 @@ export default function StudyRoomPage() {
           </SidebarSection>
           <div style={pageStyles.chatWrapper}>
             <RoomChat
+              roomId={room.id}
               messages={messages}
               sending={sending}
               onSend={send}

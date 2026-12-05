@@ -148,10 +148,14 @@ const ChatMessage = memo(function ChatMessage({ msg, isOwn, isPrivileged, onPin,
  *   isPrivileged?: boolean
  * }} props
  */
-const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUserPhone, disabled, pinnedMessage, onPin, onUnpin, isPrivileged, members = [], onTypingChange }) {
-  const [text, setText]         = useState('');
+// In-memory draft cache: persists across tab switches / unmounts, resets on page refresh
+const draftCache = new Map();
+
+const RoomChat = memo(function RoomChat({ roomId, messages, sending, onSend, currentUserPhone, disabled, pinnedMessage, onPin, onUnpin, isPrivileged, members = [], onTypingChange }) {
+  const cacheKey = roomId || 'default';
+  const [text, setText]         = useState(() => draftCache.get(cacheKey)?.text || '');
   const [showEmojis, setShowEmojis] = useState(false);
-  const [replyingTo, setReplyingTo] = useState(null);
+  const [replyingTo, setReplyingTo] = useState(() => draftCache.get(cacheKey)?.replyingTo || null);
   const [highlightedId, setHighlightedId] = useState(null);
   const [isFocused, setIsFocused] = useState(false);
   const [now, setNow]           = useState(() => Date.now());
@@ -160,6 +164,15 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
   const inputRef                = useRef(null);
   const hasInitialScrolledRef   = useRef(false);
   const [autoScroll, setAutoScroll] = useState(true);
+
+  // Persist draft message & reply state across tab switches until page refresh
+  useEffect(() => {
+    if (text || replyingTo) {
+      draftCache.set(cacheKey, { text, replyingTo });
+    } else {
+      draftCache.delete(cacheKey);
+    }
+  }, [cacheKey, text, replyingTo]);
 
   // Refresh typing heartbeat every 4s while cursor is in the input box
   useEffect(() => {
@@ -212,6 +225,7 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
     const trimmed = text.trim();
     if (!trimmed || sending || disabled) return;
     onSend(trimmed, replyingTo);
+    draftCache.delete(cacheKey);
     setText('');
     setReplyingTo(null);
     setShowEmojis(false);
@@ -221,7 +235,7 @@ const RoomChat = memo(function RoomChat({ messages, sending, onSend, currentUser
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
       inputRef.current?.focus();
     }, 50);
-  }, [text, sending, disabled, onSend, replyingTo]);
+  }, [cacheKey, text, sending, disabled, onSend, replyingTo]);
 
   const handleSelectReply = useCallback((msg) => {
     setReplyingTo(msg);
