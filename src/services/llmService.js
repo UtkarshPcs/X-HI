@@ -14,6 +14,23 @@ const OPENROUTER_FREE_MODELS = [
 const GEMINI_API_KEY = import.meta.env.GEMINI_API_KEY || import.meta.env.VITE_GEMINI_API_KEY;
 const GEMINI_FLASH_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
 
+const GROQ_VISION_MODELS = [
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+];
+const OPENROUTER_VISION_MODELS = [
+  'google/gemma-3-27b-it:free',
+  'qwen/qwen2.5-vl-72b-instruct:free',
+  'meta-llama/llama-3.2-11b-vision-instruct:free',
+  'mistralai/mistral-small-3.1-24b-instruct:free',
+];
+
+const VISION_USAGE_STORAGE_KEY = 'smart_solver_vision_usage_v1';
+const VISION_RR_STORAGE_KEY = 'smart_solver_vision_rr_idx';
+const VISION_DAILY_LIMIT = 15;
+const VISION_MINUTE_LIMIT = 4;
+const VISION_COOLDOWN_MS = 15 * 60 * 1000;
+
 async function callGroq(systemPrompt, userPrompt, responseFormat = 'text') {
   const body = {
     model: GROQ_MODEL_NAME,
@@ -525,6 +542,334 @@ CRITICAL: Return ONLY valid JSON. No markdown formatting, no comments.`;
   }
 }
 
+function getTodayDateKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function loadVisionUsageState() {
+  const today = getTodayDateKey();
+  const empty = {
+    date: today,
+    count: 0,
+    perProvider: { google: 0, groq: 0, openrouter: 0 },
+    recentTimestamps: [],
+    cooldownUntil: 0,
+  };
+  if (typeof localStorage === 'undefined') return empty;
+  try {
+    const raw = localStorage.getItem(VISION_USAGE_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw);
+    if (parsed?.date !== today) return empty;
+    const now = Date.now();
+    return {
+      date: today,
+      count: Number(parsed.count) || 0,
+      perProvider: {
+        google: Number(parsed?.perProvider?.google) || 0,
+        groq: Number(parsed?.perProvider?.groq) || 0,
+        openrouter: Number(parsed?.perProvider?.openrouter) || 0,
+      },
+      recentTimestamps: Array.isArray(parsed.recentTimestamps)
+        ? parsed.recentTimestamps.filter(ts => now - ts < 60_000)
+        : [],
+      cooldownUntil: Number(parsed.cooldownUntil) > now ? Number(parsed.cooldownUntil) : 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function saveVisionUsageState(state) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(VISION_USAGE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Returns whether Image Mode (vision grading) is currently safe to use
+ * without risking shared API limits for Voice Mode and Text Paper Checking.
+ */
+export function getVisionModeStatus() {
+  const hasAnyKey = Boolean(GEMINI_API_KEY || GROQ_API_KEY || OPENROUTER_API_KEY);
+  if (!hasAnyKey) {
+    return {
+      available: false,
+      remaining: 0,
+      limit: VISION_DAILY_LIMIT,
+      used: 0,
+      reason: 'No AI vision API keys configured.',
+    };
+  }
+
+  const state = loadVisionUsageState();
+  const now = Date.now();
+
+  if (state.cooldownUntil > now) {
+    const mins = Math.max(1, Math.ceil((state.cooldownUntil - now) / 60_000));
+    return {
+      available: false,
+      remaining: Math.max(0, VISION_DAILY_LIMIT - state.count),
+      limit: VISION_DAILY_LIMIT,
+      used: state.count,
+      cooldownMinutes: mins,
+      reason: `Image Mode paused for ${mins}m to protect Voice & Paper Checking API limits.`,
+    };
+  }
+
+  if (state.count >= VISION_DAILY_LIMIT) {
+    return {
+      available: false,
+      remaining: 0,
+      limit: VISION_DAILY_LIMIT,
+      used: state.count,
+      reason: `Daily Image Mode limit reached (${VISION_DAILY_LIMIT}/${VISION_DAILY_LIMIT}) to keep Voice & Paper Checking safe.`,
+    };
+  }
+
+  if (state.recentTimestamps.length >= VISION_MINUTE_LIMIT) {
+    return {
+      available: false,
+      remaining: Math.max(0, VISION_DAILY_LIMIT - state.count),
+      limit: VISION_DAILY_LIMIT,
+      used: state.count,
+      reason: 'Image Mode rate guard active — wait a few seconds or use Voice / Text.',
+    };
+  }
+
+  return {
+    available: true,
+    remaining: Math.max(0, VISION_DAILY_LIMIT - state.count),
+    limit: VISION_DAILY_LIMIT,
+    used: state.count,
+    perProvider: state.perProvider,
+    reason: null,
+  };
+}
+
+function isRateLimitOrQuotaError(err) {
+  const msg = String(err?.message || err || '').toLowerCase();
+  return msg.includes('429') || msg.includes('rate') || msg.includes('quota') || msg.includes('limit') || msg.includes('exhausted');
+}
+
+async function callGeminiVision(systemPrompt, userPrompt, base64Data, mimeType) {
+  let lastErr;
+  for (const model of GEMINI_FLASH_MODELS) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{
+            role: 'user',
+            parts: [
+              { text: userPrompt },
+              { inline_data: { mime_type: mimeType, data: base64Data } },
+            ],
+          }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      });
+      if (!response.ok) {
+        lastErr = new Error(`Gemini Vision (${model}) HTTP ${response.status}`);
+        continue;
+      }
+      const data = await response.json();
+      const content = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim();
+      if (content) return content;
+      lastErr = new Error(`Empty Gemini Vision (${model}) response`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Gemini Vision failed');
+}
+
+async function callGroqVision(systemPrompt, userPrompt, imageDataUrl) {
+  let lastErr;
+  for (const model of GROQ_VISION_MODELS) {
+    try {
+      const response = await fetch(GROQ_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${GROQ_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: userPrompt },
+                { type: 'image_url', image_url: { url: imageDataUrl } },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!response.ok) {
+        lastErr = new Error(`Groq Vision (${model}) HTTP ${response.status}`);
+        continue;
+      }
+      const data = await response.json();
+      const content = data?.choices?.[0]?.message?.content;
+      if (content) return content;
+      lastErr = new Error(`Empty Groq Vision (${model}) response`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Groq Vision failed');
+}
+
+async function callOpenRouterVision(systemPrompt, userPrompt, imageDataUrl) {
+  let lastErr;
+  for (const model of OPENROUTER_VISION_MODELS) {
+    try {
+      const response = await fetch(OPENROUTER_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
+          'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://x-hi.vercel.app',
+          'X-Title': 'Smart Solver AI Vision',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: userPrompt },
+                { type: 'image_url', image_url: { url: imageDataUrl } },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!response.ok) {
+        lastErr = new Error(`OpenRouter Vision (${model}) HTTP ${response.status}`);
+        continue;
+      }
+      const data = await response.json();
+      const content = data?.choices?.[0]?.message?.content;
+      if (content) return content;
+      lastErr = new Error(`Empty OpenRouter Vision (${model}) response`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('OpenRouter Vision failed');
+}
+
+/**
+ * Routes vision requests across Google, Groq, and OpenRouter in round-robin
+ * order so no single provider's quota is exhausted, with automatic circuit-breaker
+ * cooldown if providers hit rate limits.
+ */
+async function callVisionLLM(systemPrompt, userPrompt, imageDataUrl) {
+  const status = getVisionModeStatus();
+  if (!status.available) {
+    throw new Error(status.reason || 'Image Mode is currently disabled to protect API limits.');
+  }
+
+  const match = String(imageDataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) {
+    throw new Error('Invalid captured image format.');
+  }
+  const mimeType = match[1] || 'image/jpeg';
+  const base64Data = match[2];
+
+  const providers = [];
+  if (GEMINI_API_KEY) providers.push({ id: 'google', fn: () => callGeminiVision(systemPrompt, userPrompt, base64Data, mimeType) });
+  if (GROQ_API_KEY) providers.push({ id: 'groq', fn: () => callGroqVision(systemPrompt, userPrompt, imageDataUrl) });
+  if (OPENROUTER_API_KEY) providers.push({ id: 'openrouter', fn: () => callOpenRouterVision(systemPrompt, userPrompt, imageDataUrl) });
+
+  if (providers.length === 0) {
+    throw new Error('No vision-capable AI provider is configured.');
+  }
+
+  let rrIdx = 0;
+  try {
+    rrIdx = Number(localStorage.getItem(VISION_RR_STORAGE_KEY)) || 0;
+  } catch {
+    rrIdx = 0;
+  }
+  const startIdx = rrIdx % providers.length;
+  const rotated = [...providers.slice(startIdx), ...providers.slice(0, startIdx)];
+  try {
+    localStorage.setItem(VISION_RR_STORAGE_KEY, String((startIdx + 1) % providers.length));
+  } catch {
+    // Ignore storage errors
+  }
+
+  let sawRateLimit = false;
+  for (const provider of rotated) {
+    try {
+      const result = await provider.fn();
+      const usage = loadVisionUsageState();
+      usage.count += 1;
+      usage.perProvider[provider.id] = (usage.perProvider[provider.id] || 0) + 1;
+      usage.recentTimestamps = [...usage.recentTimestamps, Date.now()];
+      saveVisionUsageState(usage);
+      return { content: result, provider: provider.id };
+    } catch (err) {
+      if (isRateLimitOrQuotaError(err)) sawRateLimit = true;
+      console.warn(`[Smart Solver Vision] ${provider.id} failed, rotating to next:`, err?.message || err);
+    }
+  }
+
+  if (sawRateLimit) {
+    const usage = loadVisionUsageState();
+    usage.cooldownUntil = Date.now() + VISION_COOLDOWN_MS;
+    saveVisionUsageState(usage);
+    throw new Error('Vision APIs hit rate limits. Image Mode paused for 15 minutes to protect Voice & Paper Checking.');
+  }
+
+  throw new Error('All vision providers are temporarily busy. Please use Voice or Text mode.');
+}
+
+function normalizeSubjectiveEval(parsed, cleanPoints, maxMarks) {
+  const rawResults = Array.isArray(parsed?.pointResults) ? parsed.pointResults : [];
+  const pointResults = cleanPoints.map((pt, idx) => {
+    const r = rawResults[idx] || {};
+    return {
+      point: pt,
+      matched: Boolean(r.matched),
+      reason: typeof r.reason === 'string' ? r.reason.trim() : '',
+    };
+  });
+
+  const matchedCount = pointResults.filter(p => p.matched).length;
+  const computedMarks = cleanPoints.length > 0
+    ? Math.round(((matchedCount / cleanPoints.length) * maxMarks) * 2) / 2
+    : 0;
+  const marksAwarded = Math.min(maxMarks, Math.max(0, computedMarks));
+
+  // Marks-giving rule: if even a single point is present in the user's answer, mark as true; otherwise false.
+  const isCorrect = matchedCount >= 1;
+
+  return {
+    pointResults,
+    marksAwarded,
+    maxMarks,
+    isCorrect,
+    extractedText: typeof parsed?.extractedText === 'string' ? parsed.extractedText.trim() : '',
+    feedback: typeof parsed?.feedback === 'string' && parsed.feedback.trim()
+      ? parsed.feedback.trim()
+      : (isCorrect ? 'Good effort! At least one key point was covered.' : 'None of the key marking points were covered.'),
+  };
+}
+
 export async function evaluateSubjectiveAnswer(questionText, answerPoints = [], marks = null, userAnswer = '') {
   const cleanPoints = Array.isArray(answerPoints)
     ? answerPoints.map(p => String(p).trim()).filter(Boolean)
@@ -577,33 +922,65 @@ ${trimmedAnswer}`;
   const cleanJson = rawOutput.replace(/```json/gi, '').replace(/```/g, '').trim();
   const parsed = JSON.parse(cleanJson);
 
-  const rawResults = Array.isArray(parsed.pointResults) ? parsed.pointResults : [];
-  const pointResults = cleanPoints.map((pt, idx) => {
-    const r = rawResults[idx] || {};
+  return normalizeSubjectiveEval(parsed, cleanPoints, maxMarks);
+}
+
+export async function evaluateSubjectiveImageAnswer(questionText, answerPoints = [], marks = null, imageDataUrl = '') {
+  const cleanPoints = Array.isArray(answerPoints)
+    ? answerPoints.map(p => String(p).trim()).filter(Boolean)
+    : [];
+  const maxMarks = Number(marks) > 0 ? Number(marks) : Math.max(1, cleanPoints.length);
+
+  if (!imageDataUrl) {
     return {
-      point: pt,
-      matched: Boolean(r.matched),
-      reason: typeof r.reason === 'string' ? r.reason.trim() : '',
+      pointResults: cleanPoints.map(point => ({ point, matched: false, reason: 'No answer image submitted.' })),
+      marksAwarded: 0,
+      maxMarks,
+      isCorrect: false,
+      extractedText: '',
+      feedback: 'No answer image was submitted.',
     };
-  });
+  }
 
-  const matchedCount = pointResults.filter(p => p.matched).length;
-  const computedMarks = cleanPoints.length > 0
-    ? Math.round(((matchedCount / cleanPoints.length) * maxMarks) * 2) / 2
-    : 0;
-  const marksAwarded = Math.min(maxMarks, Math.max(0, computedMarks));
+  const numberedPoints = cleanPoints.map((pt, idx) => `${idx + 1}. ${pt}`).join('\n');
 
-  // Marks-giving rule: if even a single point is present in the user's answer, mark as true; otherwise false.
-  const isCorrect = matchedCount >= 1;
+  const systemPrompt = `You are a genuine, fair, and student-friendly academic examiner grading a handwritten student answer from a notebook photo.
+
+Your job is to read the handwritten answer in the image and compare it against the official marking points.
+
+GRADING RULES (VERY IMPORTANT):
+1. Carefully read the handwriting, equations, and diagrams in the photo. If the photo is blurry or unreadable, say so honestly in extractedText and feedback.
+2. Check each expected marking point individually against what the student wrote on the page.
+3. Judge by conceptual accuracy and meaning — forgive minor handwriting/spelling slips if the concept is clearly right.
+4. Be genuine and marks-giving: if the student's written answer accurately conveys a marking point, mark that point as matched: true.
+5. "marksAwarded" should reflect how many points were accurately covered, scaled out of ${maxMarks} marks.
+6. Return STRICT JSON only in this exact format:
+{
+  "extractedText": "concise summary/transcription of what the student wrote in the photo",
+  "pointResults": [
+    { "point": "exact point text", "matched": true, "reason": "short 1-sentence reason" }
+  ],
+  "marksAwarded": 2,
+  "maxMarks": ${maxMarks},
+  "feedback": "1-2 sentences of genuine, encouraging examiner feedback."
+}`;
+
+  const userPrompt = `Question (${maxMarks} Marks):
+${questionText}
+
+Official Answer Points (${cleanPoints.length} points):
+${numberedPoints}
+
+Please read the student's handwritten answer in the attached image and grade it against the official points.`;
+
+  const { content, provider } = await callVisionLLM(systemPrompt, userPrompt, imageDataUrl);
+  const cleanJson = content.replace(/```json/gi, '').replace(/```/g, '').trim();
+  const jsonMatch = cleanJson.match(/\{[\s\S]*\}/);
+  const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleanJson);
 
   return {
-    pointResults,
-    marksAwarded,
-    maxMarks,
-    isCorrect,
-    feedback: typeof parsed.feedback === 'string' && parsed.feedback.trim()
-      ? parsed.feedback.trim()
-      : (isCorrect ? 'Good effort! At least one key point was covered.' : 'None of the key marking points were covered.'),
+    ...normalizeSubjectiveEval(parsed, cleanPoints, maxMarks),
+    visionProvider: provider,
   };
 }
 

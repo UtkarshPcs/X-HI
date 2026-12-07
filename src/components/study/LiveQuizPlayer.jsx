@@ -6,10 +6,11 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { formatMath } from '../../utils/formatMath';
-import { Clock, Trophy, ChevronRight, CheckCircle, XCircle, Zap, TrendingUp, TrendingDown, Minus, Crown, BookOpen, Hash, Users, ListOrdered, RefreshCw, Star, Bookmark, Sparkles, ChevronUp, ChevronDown, Download, Mic, Square, FlaskConical } from 'lucide-react';
+import { Clock, Trophy, ChevronRight, CheckCircle, XCircle, Zap, TrendingUp, TrendingDown, Minus, Crown, BookOpen, Hash, Users, ListOrdered, RefreshCw, Star, Bookmark, Sparkles, ChevronUp, ChevronDown, Download, Mic, Square, FlaskConical, Camera } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { addBookmark, removeBookmark, checkIsBookmarked } from '../../services/starBatchBookmarkService';
-import { generateQuizExplanation, transcribeAudio, evaluateSubjectiveAnswer } from '../../services/llmService';
+import { generateQuizExplanation, transcribeAudio, evaluateSubjectiveAnswer, evaluateSubjectiveImageAnswer, getVisionModeStatus } from '../../services/llmService';
+import SubjectiveCameraModal from './SubjectiveCameraModal';
 
 // ── Medal / rank helpers ─────────────────────────────────────────────────────
 const RANK_MEDALS = ['🥇', '🥈', '🥉'];
@@ -575,6 +576,7 @@ function ExplainCard({ explanationData }) {
 
 // Module-level caches so mobile tab switches (unmount/remount) don't re-trigger AI calls
 const persistedSubjEvalCache = {};
+const persistedSubjImageCache = {};
 const persistedExplanationCache = {};
 
 // ── Main Quiz Player ─────────────────────────────────────────────────────────
@@ -626,6 +628,26 @@ export default function LiveQuizPlayer({
   const audioChunksRef = useRef([]);
   const mediaStreamRef = useRef(null);
   const [subjectiveEvalCache, setSubjectiveEvalCache] = useState(() => ({ ...persistedSubjEvalCache }));
+  const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
+  const [visionStatus, setVisionStatus] = useState(() => getVisionModeStatus());
+  const [isPhoneDevice, setIsPhoneDevice] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+      (Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) && window.innerWidth <= 768)
+    );
+  });
+
+  useEffect(() => {
+    const checkPhone = () => {
+      setIsPhoneDevice(
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+        (Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) && window.innerWidth <= 768)
+      );
+    };
+    window.addEventListener('resize', checkPhone);
+    return () => window.removeEventListener('resize', checkPhone);
+  }, []);
 
   // Bookmark state
   const [bookmarking, setBookmarking] = useState(false);
@@ -839,12 +861,22 @@ export default function LiveQuizPlayer({
       [currentSubjEvalKey]: loadingEval,
     }));
 
-    evaluateSubjectiveAnswer(
-      currentQuestion.text,
-      currentQuestion.answerPoints || [],
-      currentQuestion.marks,
-      trimmedAns
-    )
+    const submittedImage = persistedSubjImageCache[currentSubjEvalKey];
+    const evalPromise = submittedImage
+      ? evaluateSubjectiveImageAnswer(
+          currentQuestion.text,
+          currentQuestion.answerPoints || [],
+          currentQuestion.marks,
+          submittedImage
+        )
+      : evaluateSubjectiveAnswer(
+          currentQuestion.text,
+          currentQuestion.answerPoints || [],
+          currentQuestion.marks,
+          trimmedAns
+        );
+
+    evalPromise
       .then(result => {
         const doneEval = { status: 'done', ...result };
         persistedSubjEvalCache[currentSubjEvalKey] = doneEval;
@@ -864,6 +896,9 @@ export default function LiveQuizPlayer({
           ...prev,
           [currentSubjEvalKey]: errEval,
         }));
+      })
+      .finally(() => {
+        setVisionStatus(getVisionModeStatus());
       });
   }, [status, isSubjectiveQuestion, currentQuestion, effectiveSelectedOption, currentSubjEvalKey, subjectiveEvalCache]);
 
@@ -1147,47 +1182,84 @@ export default function LiveQuizPlayer({
                   />
 
                   <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', alignItems: 'flex-start' }}>
-                      <button
-                        type="button"
-                        disabled={effectiveSelectedOption !== null || isTranscribing}
-                        onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', gap: '0.5rem',
-                          padding: '0.75rem 1.1rem', borderRadius: '10px', cursor: 'pointer',
-                          fontWeight: 700, fontSize: '0.88rem', transition: 'all 0.2s ease',
-                          background: isRecording ? 'rgba(239,68,68,0.22)' : 'rgba(139,92,246,0.16)',
-                          border: `1px solid ${isRecording ? 'rgba(239,68,68,0.65)' : 'rgba(139,92,246,0.4)'}`,
-                          color: isRecording ? '#fecaca' : '#c4b5fd',
-                          boxShadow: isRecording ? '0 0 0 3px rgba(239,68,68,0.18)' : 'none',
-                          animation: isRecording ? 'pulse 1.2s infinite' : 'none',
-                          opacity: (effectiveSelectedOption !== null || isTranscribing) ? 0.5 : 1,
-                        }}
-                      >
-                        {isTranscribing ? (
-                          <>
-                            <RefreshCw size={15} className="spin" />
-                            <span>Transcribing...</span>
-                          </>
-                        ) : isRecording ? (
-                          <>
-                            <Square size={13} fill="#ef4444" color="#ef4444" />
-                            <span>Recording...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Mic size={15} />
-                            <span>Voice mode</span>
-                          </>
-                        )}
-                      </button>
-                      <span style={{ fontSize: '0.74rem', color: isRecording ? '#fca5a5' : 'rgba(255,255,255,0.52)', paddingLeft: '0.15rem' }}>
-                        {isTranscribing
-                          ? 'Converting your speech to text…'
-                          : isRecording
-                            ? 'Listening… click to stop recording'
-                            : 'Click to record your answer'}
-                      </span>
+                    <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', alignItems: 'flex-start' }}>
+                        <button
+                          type="button"
+                          disabled={effectiveSelectedOption !== null || isTranscribing}
+                          onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
+                          style={{
+                            display: 'inline-flex', alignItems: 'center', gap: '0.5rem',
+                            padding: '0.75rem 1.1rem', borderRadius: '10px', cursor: 'pointer',
+                            fontWeight: 700, fontSize: '0.88rem', transition: 'all 0.2s ease',
+                            background: isRecording ? 'rgba(239,68,68,0.22)' : 'rgba(139,92,246,0.16)',
+                            border: `1px solid ${isRecording ? 'rgba(239,68,68,0.65)' : 'rgba(139,92,246,0.4)'}`,
+                            color: isRecording ? '#fecaca' : '#c4b5fd',
+                            boxShadow: isRecording ? '0 0 0 3px rgba(239,68,68,0.18)' : 'none',
+                            animation: isRecording ? 'pulse 1.2s infinite' : 'none',
+                            opacity: (effectiveSelectedOption !== null || isTranscribing) ? 0.5 : 1,
+                          }}
+                        >
+                          {isTranscribing ? (
+                            <>
+                              <RefreshCw size={15} className="spin" />
+                              <span>Transcribing...</span>
+                            </>
+                          ) : isRecording ? (
+                            <>
+                              <Square size={13} fill="#ef4444" color="#ef4444" />
+                              <span>Recording...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Mic size={15} />
+                              <span>Voice mode</span>
+                            </>
+                          )}
+                        </button>
+                        <span style={{ fontSize: '0.74rem', color: isRecording ? '#fca5a5' : 'rgba(255,255,255,0.52)', paddingLeft: '0.15rem' }}>
+                          {isTranscribing
+                            ? 'Converting your speech to text…'
+                            : isRecording
+                              ? 'Listening… click to stop recording'
+                              : 'Click to record your answer'}
+                        </span>
+                      </div>
+
+                      {isPhoneDevice && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', alignItems: 'flex-start' }}>
+                          <button
+                            type="button"
+                            disabled={effectiveSelectedOption !== null || isTranscribing || isRecording || !visionStatus.available}
+                            onClick={() => {
+                              const latest = getVisionModeStatus();
+                              setVisionStatus(latest);
+                              if (latest.available) {
+                                setSubjectiveError('');
+                                setIsCameraModalOpen(true);
+                              }
+                            }}
+                            style={{
+                              display: 'inline-flex', alignItems: 'center', gap: '0.5rem',
+                              padding: '0.75rem 1.05rem', borderRadius: '10px',
+                              cursor: (effectiveSelectedOption !== null || !visionStatus.available) ? 'not-allowed' : 'pointer',
+                              fontWeight: 700, fontSize: '0.88rem', transition: 'all 0.2s ease',
+                              background: visionStatus.available ? 'rgba(59,130,246,0.16)' : 'rgba(255,255,255,0.06)',
+                              border: `1px solid ${visionStatus.available ? 'rgba(59,130,246,0.45)' : 'rgba(255,255,255,0.14)'}`,
+                              color: visionStatus.available ? '#93c5fd' : 'rgba(255,255,255,0.4)',
+                              opacity: (effectiveSelectedOption !== null || isTranscribing || isRecording || !visionStatus.available) ? 0.55 : 1,
+                            }}
+                          >
+                            <Camera size={15} />
+                            <span>Image mode</span>
+                          </button>
+                          <span style={{ fontSize: '0.74rem', color: visionStatus.available ? 'rgba(147,197,253,0.75)' : '#fca5a5', paddingLeft: '0.15rem', maxWidth: '175px' }}>
+                            {visionStatus.available
+                              ? `Snap notebook (${visionStatus.remaining} left today)`
+                              : visionStatus.reason}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <button
@@ -1213,10 +1285,38 @@ export default function LiveQuizPlayer({
                   padding: '0.8rem 1rem', borderRadius: '10px',
                   background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.3)',
                   color: '#fbbf24', fontSize: '0.88rem', fontWeight: 600,
+                  display: 'flex', flexDirection: 'column', gap: '0.6rem',
                 }}>
-                  Answer submitted & locked. Smart Solver AI will evaluate your points when the timer ends…
+                  <span>Answer submitted &amp; locked. Smart Solver AI will evaluate your points when the timer ends…</span>
+                  {persistedSubjImageCache[currentSubjEvalKey] && (
+                    <img
+                      src={persistedSubjImageCache[currentSubjEvalKey]}
+                      alt="Submitted handwritten answer"
+                      style={{ maxHeight: '140px', maxWidth: '100%', borderRadius: '8px', objectFit: 'contain', alignSelf: 'flex-start', border: '1px solid rgba(255,255,255,0.15)' }}
+                    />
+                  )}
                 </div>
               )}
+
+              <SubjectiveCameraModal
+                isOpen={isCameraModalOpen && status === 'active' && effectiveSelectedOption === null}
+                onClose={() => {
+                  setIsCameraModalOpen(false);
+                  setVisionStatus(getVisionModeStatus());
+                }}
+                question={currentQuestion}
+                questionNumber={currentQuestionIndex + 1}
+                visionStatus={visionStatus}
+                onSubmitPhoto={(dataUrl) => {
+                  persistedSubjImageCache[currentSubjEvalKey] = dataUrl;
+                  setIsCameraModalOpen(false);
+                  setSubjectiveError('');
+                  if (isRecording) stopVoiceRecording();
+                  setOptimisticOption('[IMAGE_ANSWER]');
+                  setOptimisticForQ(currentQuestionIndex);
+                  submitAnswer(currentQuestionIndex, '[IMAGE_ANSWER]');
+                }}
+              />
 
               {status === 'revealing' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -1289,9 +1389,21 @@ export default function LiveQuizPlayer({
                           padding: '0.65rem 0.85rem', borderRadius: '8px',
                           background: 'rgba(0,0,0,0.22)', color: 'rgba(255,255,255,0.88)',
                           fontSize: '0.88rem', lineHeight: 1.5,
+                          display: 'flex', flexDirection: 'column', gap: '0.5rem',
                         }}>
-                          <strong style={{ color: 'rgba(255,255,255,0.65)' }}>Your Answer: </strong>
-                          {String(effectiveSelectedOption)}
+                          <div>
+                            <strong style={{ color: 'rgba(255,255,255,0.65)' }}>Your Answer: </strong>
+                            {String(effectiveSelectedOption) === '[IMAGE_ANSWER]'
+                              ? (currentSubjEval.extractedText || 'Handwritten photo submitted')
+                              : String(effectiveSelectedOption)}
+                          </div>
+                          {persistedSubjImageCache[currentSubjEvalKey] && (
+                            <img
+                              src={persistedSubjImageCache[currentSubjEvalKey]}
+                              alt="Your handwritten answer"
+                              style={{ maxHeight: '160px', maxWidth: '100%', borderRadius: '8px', objectFit: 'contain', alignSelf: 'flex-start', border: '1px solid rgba(255,255,255,0.15)' }}
+                            />
+                          )}
                         </div>
 
                         {Array.isArray(currentSubjEval.pointResults) && currentSubjEval.pointResults.length > 0 && (
@@ -1589,10 +1701,13 @@ function QuizReportCard({ scores, onEndQuiz, isActingAdmin, currentUserPhone, cu
           ? Number(String(ans.optionIndex).trim()) === Number(q.correctAnswer)
           : ans.optionIndex === q.correctOptionIndex;
       if (!isCorrect) {
+        const displayUserAnswer = isSubjective && String(ans.optionIndex) === '[IMAGE_ANSWER]'
+          ? (subjEval?.extractedText || 'Handwritten photo answer')
+          : ans.optionIndex;
         list.push({
           qNumber: idx + 1,
           question: q,
-          userAnswer: ans.optionIndex,
+          userAnswer: displayUserAnswer,
           explanation: explanationCache?.[idx]?.status === 'done' ? explanationCache[idx].text : '',
         });
       }
